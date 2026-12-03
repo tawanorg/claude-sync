@@ -58,11 +58,13 @@ func (s *Syncer) ListCCDSessions(ctx context.Context) ([]CCDSessionSummary, erro
 		// a person, the actual local path is what's useful; resolve it here
 		// rather than showing "${HOME}\claude\blink-re" verbatim.
 		//
-		// jsonMode=false: rec.CWD is already a decoded Go string (json.Unmarshal
-		// above stripped any JSON escaping), not raw serialized JSON bytes, so
-		// the substituted path must go in raw — jsonMode=true here would
-		// JSON-escape it a second time (e.g. "C:\\Users\\austi", doubled).
-		cwd := string(s.paths.ResolveContent([]byte(rec.CWD), false))
+		// rec.CWD is already a decoded Go string (json.Unmarshal above stripped
+		// any JSON escaping), not raw serialized JSON bytes, so the substituted
+		// path must go in raw, plain-text form — a relPath ending in .json or
+		// .jsonl would tell ResolveContent to JSON-escape it a second time
+		// (e.g. "C:\\Users\\austi", doubled). Any non-JSON extension selects
+		// the plain-text content kind.
+		cwd := string(s.paths.ResolveContent("_ccd-sessions-cwd.txt", []byte(rec.CWD)))
 		out = append(out, CCDSessionSummary{
 			RemoteKey:      obj.Key,
 			SessionID:      rec.SessionID,

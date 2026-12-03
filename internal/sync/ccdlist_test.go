@@ -73,7 +73,10 @@ func TestListCCDSessions_ResolvesCwdForDisplay(t *testing.T) {
 	if len(records) != 1 {
 		t.Fatalf("got %d records, want 1", len(records))
 	}
-	if want := `C:\Users\austi/claude/blink-re`; records[0].CWD != want {
+	// The path_map upgrade in #82 makes ResolveContent canonicalize the whole
+	// matched path, not just the mapped root, to the local separator — so a
+	// POSIX-authored cwd displayed on Windows is fully backslashed.
+	if want := `C:\Users\austi\claude\blink-re`; records[0].CWD != want {
 		t.Errorf("CWD = %q, want %q", records[0].CWD, want)
 	}
 }

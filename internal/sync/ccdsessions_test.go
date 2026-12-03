@@ -202,11 +202,14 @@ func TestCCDRecordCwdTranslatedAcrossOSes(t *testing.T) {
 	if err := json.Unmarshal([]byte(got), &v); err != nil {
 		t.Fatalf("pulled record is not valid JSON: %v\ngot: %s", err, got)
 	}
-	if cwd := v["cwd"]; cwd != `C:\Users\alice/claude/blink-re` {
-		t.Errorf("cwd = %q, want %q", cwd, `C:\Users\alice/claude/blink-re`)
+	// The path_map upgrade in #82 makes ResolveContent canonicalize the whole
+	// matched path, not just the mapped root, to the local separator — so a
+	// POSIX-authored cwd materialized on Windows is fully backslashed.
+	if cwd := v["cwd"]; cwd != `C:\Users\alice\claude\blink-re` {
+		t.Errorf("cwd = %q, want %q", cwd, `C:\Users\alice\claude\blink-re`)
 	}
-	if origCwd := v["originCwd"]; origCwd != `C:\Users\alice/claude/blink-re` {
-		t.Errorf("originCwd = %q, want %q", origCwd, `C:\Users\alice/claude/blink-re`)
+	if origCwd := v["originCwd"]; origCwd != `C:\Users\alice\claude\blink-re` {
+		t.Errorf("originCwd = %q, want %q", origCwd, `C:\Users\alice\claude\blink-re`)
 	}
 }
 

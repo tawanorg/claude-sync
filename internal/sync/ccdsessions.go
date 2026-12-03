@@ -363,10 +363,10 @@ func (s *Syncer) pushCCDSessions(ctx context.Context, result *SyncResult) {
 		// group and open a session, so it needs the same ${HOME} token
 		// translation the transcript content already gets — otherwise a
 		// record pulled onto a different OS/user carries a path that
-		// doesn't exist there and Desktop can't resolve the session. jsonMode
-		// is always true here: a session record is always a single JSON
-		// object, never freeform text.
-		local = s.paths.NormalizeContent(local, true)
+		// doesn't exist there and Desktop can't resolve the session. key
+		// always ends in .json, so NormalizeContent always treats this as a
+		// single JSON object (never freeform text).
+		local = s.paths.NormalizeContent(key, local)
 		hash := HashBytes(local)
 		if st := s.state.GetFile(key); st != nil && st.Hash == hash {
 			continue
@@ -454,9 +454,9 @@ func (s *Syncer) pullCCDSessions(ctx context.Context, result *SyncResult) {
 		// mirror of the NormalizeContent call in pushCCDSessions. Without
 		// this, a record pulled from another OS/user keeps that machine's
 		// literal cwd, and Desktop can't find the project or the transcript
-		// under it. jsonMode=true: a session record is always a single JSON
-		// object.
-		remote = s.paths.ResolveContent(remote, true)
+		// under it. obj.Key always ends in .json: a session record is
+		// always a single JSON object.
+		remote = s.paths.ResolveContent(obj.Key, remote)
 		// A pointer whose transcript this device doesn't sync would be a
 		// dangling sidebar entry — nothing to open.
 		if !syncedIDs[ccdCLISessionID(remote)] {
