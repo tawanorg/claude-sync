@@ -213,6 +213,48 @@ func TestCCDRecordCwdTranslatedAcrossOSes(t *testing.T) {
 	}
 }
 
+// TestCCDPullThenPushIsNoOp guards against a ping-pong: pullCCDSessions used
+// to record state.Hash from the resolved (local-path) bytes it wrote to disk,
+// while pushCCDSessions always compares against the hash of the tokenized
+// (NormalizeContent) form it's about to upload. Those two forms differ
+// whenever the record's cwd actually gets path-mapped — which is the whole
+// point of this feature — so every push immediately following a pull saw a
+// spurious hash mismatch and re-uploaded a record that hadn't changed, on
+// every single sync cycle.
+func TestCCDPullThenPushIsNoOp(t *testing.T) {
+	store := newMockStorage()
+	linuxMachine, ccdLinux := newCCDMachine(t, store, "install-linux")
+	winMachine, _ := newCCDMachine(t, store, "install-win")
+	linuxMachine.syncer.paths = mustMapper(t, "/home/user", nil)
+	winMachine.syncer.paths = mustMapper(t, `C:\Users\alice`, nil)
+	ctx := context.Background()
+
+	rec := `{"sessionId":"local_abc","cliSessionId":"` + testCLISessionID + `",` +
+		`"cwd":"/home/user/claude/blink-re","title":"Blink-re","isArchived":false,"lastActivityAt":1000}`
+	writeCCDRecord(t, ccdLinux, "install-linux", "local_abc.json", rec)
+	writeFile(t, linuxMachine.claudeDir, "CLAUDE.md", "# a")
+
+	if _, err := linuxMachine.syncer.Push(ctx); err != nil {
+		t.Fatalf("linux push: %v", err)
+	}
+	if _, err := winMachine.syncer.Pull(ctx); err != nil {
+		t.Fatalf("windows pull: %v", err)
+	}
+
+	// Nothing on the Windows machine changed since that pull, so pushing again
+	// must be a no-op: the record's hash, as pushCCDSessions computes it, must
+	// match what the pull just recorded in state.
+	result, err := winMachine.syncer.Push(ctx)
+	if err != nil {
+		t.Fatalf("windows push: %v", err)
+	}
+	for _, key := range result.Uploaded {
+		if strings.HasPrefix(key, CCDSessionsPrefix) {
+			t.Errorf("unchanged record %q was re-uploaded; pull's state.Hash doesn't match push's", key)
+		}
+	}
+}
+
 // When both sides hold the same record, the one with the higher
 // lastActivityAt wins in both directions.
 func TestCCDNewerRecordWins(t *testing.T) {
@@ -480,5 +522,54 @@ func TestCCDPullSkipsFreshLocalPointer(t *testing.T) {
 	got := readCCDRecord(t, ccdB, "install-bbb", "local_abc.json")
 	if !strings.Contains(got, "title v1") {
 		t.Errorf("pull clobbered a freshly-written local pointer: %s", got)
+	}
+}
+
+// TestCCDRenameWithRetrySucceedsAfterTransientFailure covers the case
+// os.Rename alone can't: on Windows, replacing a destination Desktop (or its
+// own file watcher) holds open without FILE_SHARE_DELETE fails with a
+// sharing violation that clears within milliseconds once the holder lets go.
+// This can't inject a real Windows sharing violation on any OS, so it fakes
+// one with a destination that's briefly a non-empty directory (os.Rename
+// onto a directory always fails) and confirms the retry succeeds once that
+// obstruction is removed partway through — then that the error is still
+// surfaced when the obstruction never clears.
+func TestCCDRenameWithRetrySucceedsAfterTransientFailure(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.json")
+	dest := filepath.Join(dir, "dest.json")
+	if err := os.WriteFile(src, []byte(`{"a":1}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dest, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		_ = os.Remove(dest)
+	}()
+
+	if err := ccdRenameWithRetry(src, dest); err != nil {
+		t.Fatalf("ccdRenameWithRetry: %v", err)
+	}
+	if _, err := os.Stat(src); !os.IsNotExist(err) {
+		t.Errorf("source still exists after a successful rename")
+	}
+}
+
+func TestCCDRenameWithRetryReturnsErrorWhenNeverClears(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src.json")
+	dest := filepath.Join(dir, "dest.json")
+	if err := os.WriteFile(src, []byte(`{"a":1}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dest, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ccdRenameWithRetry(src, dest); err == nil {
+		t.Error("expected an error when the destination never stops being an obstruction")
 	}
 }

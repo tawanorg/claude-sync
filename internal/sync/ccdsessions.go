@@ -248,7 +248,32 @@ func ccdWriteAtomic(dest string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), dest)
+	return ccdRenameWithRetry(tmp.Name(), dest)
+}
+
+// ccdRenameWithRetry retries os.Rename a few times on failure. On Windows,
+// MoveFileEx(MOVEFILE_REPLACE_EXISTING) — what os.Rename uses there — fails
+// with a sharing violation if the destination is open without
+// FILE_SHARE_DELETE at that instant, which happens routinely here: Desktop
+// itself holds this exact record open (reading it for the sidebar, or a file
+// watcher) while we try to replace it. The failure is transient — Desktop
+// doesn't hold the handle continuously — so a short bounded retry clears it
+// almost every time instead of dropping the pulled record on the floor.
+func ccdRenameWithRetry(oldpath, newpath string) error {
+	const attempts = 5
+	delay := 10 * time.Millisecond
+	var err error
+	for i := 0; i < attempts; i++ {
+		if err = os.Rename(oldpath, newpath); err == nil {
+			return nil
+		}
+		if i == attempts-1 {
+			break
+		}
+		time.Sleep(delay)
+		delay *= 2
+	}
+	return err
 }
 
 // ccdLocalRecords maps remote key -> local file path for every session
@@ -491,7 +516,13 @@ func (s *Syncer) pullCCDSessions(ctx context.Context, result *SyncResult) {
 		}
 		info, err := os.Stat(dest)
 		if err == nil {
-			s.state.UpdateFile(obj.Key, info, HashBytes(remote))
+			// state.Hash must be comparable with the hash pushCCDSessions computes
+			// next time it reads this same file back off disk — the tokenized
+			// (NormalizeContent) form, not the locally-resolved bytes just written
+			// to dest. Hashing the resolved form here made every subsequent push
+			// see a "changed" record and re-upload it, every cycle, even when
+			// nothing had actually changed.
+			s.state.UpdateFile(obj.Key, info, HashBytes(s.paths.NormalizeContent(obj.Key, remote)))
 			s.state.MarkUploaded(obj.Key)
 		}
 		result.Downloaded = append(result.Downloaded, obj.Key)
