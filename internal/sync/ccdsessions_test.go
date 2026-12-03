@@ -141,6 +141,56 @@ func TestCCDSessionsDirDetection(t *testing.T) {
 	}
 }
 
+// ccdWindowsSessionsDir only joins path components and stats/globs whatever
+// path results, so — unlike ccdSessionsDir, which branches on runtime.GOOS —
+// its Windows-shaped candidates can be exercised on any host OS.
+func TestCCDWindowsSessionsDirPrefersCurrentLayout(t *testing.T) {
+	// Found by testing against a real Windows install: the current packaged
+	// layout lives under AppData/Local/Claude-Data/claude_<id>/..., while an
+	// upgraded install can leave the legacy AppData/Roaming/Claude/... path
+	// behind, still populated with old records. The stale Roaming store must
+	// never shadow the current one, even though it's checked second.
+	profile := t.TempDir()
+	current := filepath.Join(profile, "AppData", "Local", "Claude-Data", "claude_abc123", "claude-code-sessions")
+	stale := filepath.Join(profile, "AppData", "Roaming", "Claude", "claude-code-sessions")
+	if err := os.MkdirAll(current, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(stale, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got := ccdWindowsSessionsDir(profile); got != current {
+		t.Errorf("got %q, want current layout %q (stale Roaming store must not shadow it)", got, current)
+	}
+}
+
+// With no current-layout store at all, the legacy Roaming path is still used
+// — an older install that's never been upgraded has only that one.
+func TestCCDWindowsSessionsDirFallsBackToLegacyRoaming(t *testing.T) {
+	profile := t.TempDir()
+	legacy := filepath.Join(profile, "AppData", "Roaming", "Claude", "claude-code-sessions")
+	if err := os.MkdirAll(legacy, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got := ccdWindowsSessionsDir(profile); got != legacy {
+		t.Errorf("got %q, want legacy layout %q", got, legacy)
+	}
+}
+
+// With neither the current nor the legacy layout present, the MSIX redirect
+// fallback is still tried.
+func TestCCDWindowsSessionsDirFallsBackToMSIX(t *testing.T) {
+	profile := t.TempDir()
+	msix := filepath.Join(profile, "AppData", "Local", "Packages", "Claude_pzs8sxrjxfjjc",
+		"LocalCache", "Roaming", "Claude", "claude-code-sessions")
+	if err := os.MkdirAll(msix, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got := ccdWindowsSessionsDir(profile); got != msix {
+		t.Errorf("got %q, want msix layout %q", got, msix)
+	}
+}
+
 // A record pushed from machine A must materialize on machine B under B's own
 // install-id directory (install-id is machine-specific and remapped).
 func TestCCDRecordSyncsAcrossMachines(t *testing.T) {

@@ -50,12 +50,17 @@ func (s *Syncer) SetCCDSessionsDir(dir string) { s.ccdDir = dir }
 // ccdSessionsDir returns the desktop-app session store, or "" when this
 // machine has none (feature silently disabled).
 //
-// Layouts differ per OS. Windows direct installs put the store at
-// <profile>/AppData/Roaming/Claude/claude-code-sessions; MSIX-packaged
-// installs make that Roaming path a redirect into the package's private
-// store — a redirect WSL's drvfs cannot traverse (os.Stat fails) — with the
-// physical directory at
-// <profile>/AppData/Local/Packages/Claude_*/LocalCache/Roaming/Claude/....
+// Layouts differ per OS, and Windows alone has three: the current packaged
+// layout at <profile>/AppData/Local/Claude-Data/claude_<id>/claude-code-sessions
+// (found by testing against a real Windows install — <id> matches the MSIX
+// package's own suffix, e.g. Claude_pzs8sxrjxfjjc -> claude_pzs8sxrjxfjjc);
+// the legacy direct-install path at
+// <profile>/AppData/Roaming/Claude/claude-code-sessions, which an upgraded
+// install can leave behind populated with old records even though Desktop no
+// longer writes there — a stale store that must not shadow the real one; and
+// the MSIX redirect fallback, where Roaming is a redirect into the package's
+// private store that WSL's drvfs cannot traverse (os.Stat fails), physically
+// at <profile>/AppData/Local/Packages/Claude_*/LocalCache/Roaming/Claude/....
 // macOS uses <profile>/Library/Application Support/Claude/claude-code-sessions.
 // Linux uses $XDG_CONFIG_HOME/Claude/claude-code-sessions, falling back to
 // <profile>/.config/Claude/claude-code-sessions when XDG_CONFIG_HOME is unset
@@ -69,50 +74,71 @@ func (s *Syncer) ccdSessionsDir() string {
 	}
 	profile := filepath.Dir(s.claudeDir)
 
-	var candidates []string
 	switch runtime.GOOS {
 	case "windows":
-		candidates = append(candidates, filepath.Join(profile, "AppData", "Roaming", "Claude", "claude-code-sessions"))
+		return ccdWindowsSessionsDir(profile)
 	case "darwin":
-		candidates = append(candidates, filepath.Join(profile, "Library", "Application Support", "Claude", "claude-code-sessions"))
+		dir := filepath.Join(profile, "Library", "Application Support", "Claude", "claude-code-sessions")
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			return dir
+		}
+		return ""
 	default: // linux and other unix-likes
 		configHome := os.Getenv("XDG_CONFIG_HOME")
 		if configHome == "" {
 			configHome = filepath.Join(profile, ".config")
 		}
-		candidates = append(candidates, filepath.Join(configHome, "Claude", "claude-code-sessions"))
-	}
-
-	for _, dir := range candidates {
+		dir := filepath.Join(configHome, "Claude", "claude-code-sessions")
 		if info, err := os.Stat(dir); err == nil && info.IsDir() {
 			return dir
 		}
-	}
-
-	// MSIX redirect fallback: Windows-only, and only reachable when the
-	// direct Roaming path above didn't exist.
-	if runtime.GOOS != "windows" {
 		return ""
 	}
-	matches, _ := filepath.Glob(filepath.Join(profile, "AppData", "Local", "Packages",
-		"Claude_*", "LocalCache", "Roaming", "Claude", "claude-code-sessions"))
-	// Prefer a store that actually holds records: a hostile or stale package
-	// dir matching the glob must not shadow the real one. A single empty
-	// match is still accepted (fresh install, records arrive via pull).
-	first := ""
-	for _, m := range matches {
-		info, err := os.Stat(m)
-		if err != nil || !info.IsDir() {
-			continue
+}
+
+// ccdWindowsSessionsDir picks among Windows' three possible store layouts.
+// Candidates are tried in order from most to least current: a stale leftover
+// from an older install must never shadow the real one. Within the two
+// globbed candidates (current packaged layout, MSIX redirect fallback),
+// a hostile or stale package dir matching the glob must also not shadow the
+// real one, so the one actually holding records wins; a single empty match
+// is still accepted (fresh install, records arrive via pull).
+func ccdWindowsSessionsDir(profile string) string {
+	preferHoldingRecords := func(pattern string) (dir string, ok bool) {
+		matches, _ := filepath.Glob(pattern)
+		first := ""
+		for _, m := range matches {
+			info, err := os.Stat(m)
+			if err != nil || !info.IsDir() {
+				continue
+			}
+			if first == "" {
+				first = m
+			}
+			if recs, err := ccdLocalRecords(m); err == nil && len(recs) > 0 {
+				return m, true
+			}
 		}
-		if first == "" {
-			first = m
-		}
-		if recs, err := ccdLocalRecords(m); err == nil && len(recs) > 0 {
-			return m
-		}
+		return first, first != ""
 	}
-	return first
+
+	if dir, ok := preferHoldingRecords(filepath.Join(profile, "AppData", "Local", "Claude-Data", "claude_*", "claude-code-sessions")); ok {
+		return dir
+	}
+
+	if dir := filepath.Join(profile, "AppData", "Roaming", "Claude", "claude-code-sessions"); func() bool {
+		info, err := os.Stat(dir)
+		return err == nil && info.IsDir()
+	}() {
+		return dir
+	}
+
+	if dir, ok := preferHoldingRecords(filepath.Join(profile, "AppData", "Local", "Packages",
+		"Claude_*", "LocalCache", "Roaming", "Claude", "claude-code-sessions")); ok {
+		return dir
+	}
+
+	return ""
 }
 
 // ccdSafeSegment allows only the flat charset used by real org ids
