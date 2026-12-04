@@ -20,6 +20,7 @@ import (
 	"github.com/AlecAivazis/survey/v2"
 	"github.com/spf13/cobra"
 
+	"github.com/tawanorg/claude-sync/internal/appctl"
 	"github.com/tawanorg/claude-sync/internal/claudesettings"
 	"github.com/tawanorg/claude-sync/internal/config"
 	"github.com/tawanorg/claude-sync/internal/crypto"
@@ -1010,8 +1011,36 @@ func runWebDAVWizard(webdavURL, username, password, pathPrefix string) (*storage
 	return cfg, nil
 }
 
+// withDesktopRestart optionally stops Claude Desktop, runs fn, then always
+// relaunches it before returning - even if fn errored - so a failed sync
+// never leaves the user without their app. restart == false just runs fn.
+func withDesktopRestart(cfg *config.Config, restart bool, fn func() error) error {
+	if !restart {
+		return fn()
+	}
+
+	if !quiet {
+		fmt.Printf("%s⋯%s Stopping Claude Desktop...\n", colorDim, colorReset)
+	}
+	handle, stopErr := appctl.Stop(cfg.DesktopProcessName)
+	if stopErr != nil {
+		printWarning("Could not stop Claude Desktop: " + stopErr.Error())
+	}
+
+	fnErr := fn()
+
+	if !quiet {
+		fmt.Printf("%s⋯%s Restarting Claude Desktop...\n", colorDim, colorReset)
+	}
+	if startErr := handle.Start(); startErr != nil {
+		printWarning("Could not restart Claude Desktop: " + startErr.Error())
+	}
+
+	return fnErr
+}
+
 func pushCmd() *cobra.Command {
-	var includeMCP bool
+	var includeMCP, restartDesktop bool
 
 	cmd := &cobra.Command{
 		Use:   "push",
@@ -1028,97 +1057,100 @@ func pushCmd() *cobra.Command {
 				return err
 			}
 
-			if !quiet {
-				syncer.SetProgressFunc(func(event sync.ProgressEvent) {
-					if event.Error != nil {
-						fmt.Printf("\r%s✗%s %s: %v\n", colorYellow, colorReset, event.Path, event.Error)
-						return
-					}
-
-					switch event.Action {
-					case "scan":
-						if event.Complete {
-							fmt.Printf("\r%s✓%s No changes to push\n", colorGreen, colorReset)
-						} else {
-							fmt.Printf("%s⋯%s %s\n", colorDim, colorReset, event.Path)
+			return withDesktopRestart(cfg, restartDesktop, func() error {
+				if !quiet {
+					syncer.SetProgressFunc(func(event sync.ProgressEvent) {
+						if event.Error != nil {
+							fmt.Printf("\r%s✗%s %s: %v\n", colorYellow, colorReset, event.Path, event.Error)
+							return
 						}
-					case "upload":
-						if event.Complete {
-							// Final newline after progress
-						} else {
-							// Clear line and show progress
-							progress := fmt.Sprintf("[%d/%d]", event.Current, event.Total)
+
+						switch event.Action {
+						case "scan":
+							if event.Complete {
+								fmt.Printf("\r%s✓%s No changes to push\n", colorGreen, colorReset)
+							} else {
+								fmt.Printf("%s⋯%s %s\n", colorDim, colorReset, event.Path)
+							}
+						case "upload":
+							if event.Complete {
+								// Final newline after progress
+							} else {
+								// Clear line and show progress
+								progress := fmt.Sprintf("[%d/%d]", event.Current, event.Total)
+								shortPath := util.TruncatePath(event.Path, 50)
+								fmt.Printf("\r%s↑%s %s%s%s %s (%s)%s",
+									colorCyan, colorReset,
+									colorDim, progress, colorReset,
+									shortPath, util.FormatSize(event.Size),
+									strings.Repeat(" ", 10))
+							}
+						case "delete":
 							shortPath := util.TruncatePath(event.Path, 50)
-							fmt.Printf("\r%s↑%s %s%s%s %s (%s)%s",
-								colorCyan, colorReset,
-								colorDim, progress, colorReset,
-								shortPath, util.FormatSize(event.Size),
+							fmt.Printf("\r%s✗%s [%d/%d] %s (deleted)%s\n",
+								colorYellow, colorReset,
+								event.Current, event.Total,
+								shortPath,
 								strings.Repeat(" ", 10))
 						}
-					case "delete":
-						shortPath := util.TruncatePath(event.Path, 50)
-						fmt.Printf("\r%s✗%s [%d/%d] %s (deleted)%s\n",
-							colorYellow, colorReset,
-							event.Current, event.Total,
-							shortPath,
-							strings.Repeat(" ", 10))
-					}
-				})
-			}
+					})
+				}
 
-			ctx := context.Background()
-			result, err := syncer.Push(ctx)
-			if err != nil {
-				return err
-			}
+				ctx := context.Background()
+				result, err := syncer.Push(ctx)
+				if err != nil {
+					return err
+				}
 
-			if !quiet {
-				fmt.Println() // Clear the progress line
+				if !quiet {
+					fmt.Println() // Clear the progress line
 
-				if len(result.Uploaded) == 0 && len(result.Deleted) == 0 && len(result.Errors) == 0 {
-					// Already printed "No changes"
-				} else {
-					// Summary
-					var parts []string
-					if len(result.Uploaded) > 0 {
-						parts = append(parts, fmt.Sprintf("%s%d uploaded%s", colorGreen, len(result.Uploaded), colorReset))
-					}
-					if len(result.Deleted) > 0 {
-						parts = append(parts, fmt.Sprintf("%s%d deleted%s", colorYellow, len(result.Deleted), colorReset))
-					}
-					if len(result.Errors) > 0 {
-						parts = append(parts, fmt.Sprintf("%s%d failed%s", colorYellow, len(result.Errors), colorReset))
-					}
-					if len(parts) > 0 {
-						fmt.Printf("%s✓%s Push complete: %s\n", colorGreen, colorReset, strings.Join(parts, ", "))
-					}
+					if len(result.Uploaded) == 0 && len(result.Deleted) == 0 && len(result.Errors) == 0 {
+						// Already printed "No changes"
+					} else {
+						// Summary
+						var parts []string
+						if len(result.Uploaded) > 0 {
+							parts = append(parts, fmt.Sprintf("%s%d uploaded%s", colorGreen, len(result.Uploaded), colorReset))
+						}
+						if len(result.Deleted) > 0 {
+							parts = append(parts, fmt.Sprintf("%s%d deleted%s", colorYellow, len(result.Deleted), colorReset))
+						}
+						if len(result.Errors) > 0 {
+							parts = append(parts, fmt.Sprintf("%s%d failed%s", colorYellow, len(result.Errors), colorReset))
+						}
+						if len(parts) > 0 {
+							fmt.Printf("%s✓%s Push complete: %s\n", colorGreen, colorReset, strings.Join(parts, ", "))
+						}
 
-					if len(result.Errors) > 0 {
-						fmt.Printf("\n%sErrors:%s\n", colorYellow, colorReset)
-						for _, e := range result.Errors {
-							fmt.Printf("  %s•%s %v\n", colorYellow, colorReset, e)
+						if len(result.Errors) > 0 {
+							fmt.Printf("\n%sErrors:%s\n", colorYellow, colorReset)
+							for _, e := range result.Errors {
+								fmt.Printf("  %s•%s %v\n", colorYellow, colorReset, e)
+							}
 						}
 					}
 				}
-			}
 
-			// MCP sync if enabled
-			if includeMCP || cfg.IsMCPSyncEnabled() {
-				if err := runMCPPush(ctx, syncer); err != nil {
-					return err
+				// MCP sync if enabled
+				if includeMCP || cfg.IsMCPSyncEnabled() {
+					if err := runMCPPush(ctx, syncer); err != nil {
+						return err
+					}
 				}
-			}
 
-			return nil
+				return nil
+			})
 		},
 	}
 
 	cmd.Flags().BoolVar(&includeMCP, "include-mcp", false, "Also sync MCP server configs from ~/.claude.json")
+	cmd.Flags().BoolVar(&restartDesktop, "restart-desktop", false, "Quit Claude Desktop before pushing, and relaunch it afterward")
 	return cmd
 }
 
 func pullCmd() *cobra.Command {
-	var dryRun, force, includeMCP, rebuildHistory bool
+	var dryRun, force, includeMCP, rebuildHistory, restartDesktop bool
 
 	cmd := &cobra.Command{
 		Use:   "pull",
@@ -1151,110 +1183,20 @@ Examples:
 				if err != nil {
 					return err
 				}
-
 				if hasExisting && !force {
 					return handleFirstPullWithExistingFiles(ctx, syncer, dryRun)
 				}
 			}
 
-			// Handle dry-run for normal pulls
+			// Handle dry-run for normal pulls - nothing is written, so
+			// there's no reason to stop Desktop for it.
 			if dryRun {
 				return showPullPreview(ctx, syncer)
 			}
 
-			if !quiet {
-				syncer.SetProgressFunc(func(event sync.ProgressEvent) {
-					if event.Error != nil {
-						fmt.Printf("\r%s✗%s %s: %v\n", colorYellow, colorReset, event.Path, event.Error)
-						return
-					}
-
-					switch event.Action {
-					case "scan":
-						if event.Complete {
-							fmt.Printf("\r%s✓%s Already up to date\n", colorGreen, colorReset)
-						} else {
-							fmt.Printf("%s⋯%s %s\n", colorDim, colorReset, event.Path)
-						}
-					case "download":
-						if event.Complete {
-							// Final newline after progress
-						} else {
-							// Clear line and show progress
-							progress := fmt.Sprintf("[%d/%d]", event.Current, event.Total)
-							shortPath := util.TruncatePath(event.Path, 50)
-							fmt.Printf("\r%s↓%s %s%s%s %s (%s)%s",
-								colorGreen, colorReset,
-								colorDim, progress, colorReset,
-								shortPath, util.FormatSize(event.Size),
-								strings.Repeat(" ", 10))
-						}
-					case "conflict":
-						fmt.Printf("\r%s⚠%s Conflict: %s (saved as .conflict)\n",
-							colorYellow, colorReset, event.Path)
-					}
-				})
-			}
-
-			result, err := syncer.Pull(ctx)
-			if err != nil {
-				return err
-			}
-
-			if !quiet {
-				fmt.Println() // Clear the progress line
-
-				if len(result.Downloaded) == 0 && len(result.Conflicts) == 0 && len(result.Errors) == 0 {
-					// Already printed "Already up to date"
-				} else {
-					// Summary
-					var parts []string
-					if len(result.Downloaded) > 0 {
-						parts = append(parts, fmt.Sprintf("%s%d downloaded%s", colorGreen, len(result.Downloaded), colorReset))
-					}
-					if len(result.Conflicts) > 0 {
-						parts = append(parts, fmt.Sprintf("%s%d conflicts%s", colorYellow, len(result.Conflicts), colorReset))
-					}
-					if len(result.Errors) > 0 {
-						parts = append(parts, fmt.Sprintf("%s%d failed%s", colorYellow, len(result.Errors), colorReset))
-					}
-					if len(parts) > 0 {
-						fmt.Printf("%s✓%s Pull complete: %s\n", colorGreen, colorReset, strings.Join(parts, ", "))
-					}
-
-					if len(result.Conflicts) > 0 {
-						fmt.Printf("\n%sConflicts (both local and remote changed):%s\n", colorYellow, colorReset)
-						for _, c := range result.Conflicts {
-							fmt.Printf("  %s•%s %s\n", colorYellow, colorReset, c)
-						}
-						fmt.Printf("\n%sLocal versions kept. Remote saved as .conflict files.%s\n", colorDim, colorReset)
-						fmt.Printf("%sRun '%sclaude-sync conflicts%s%s' to review and resolve.%s\n", colorDim, colorCyan, colorReset, colorDim, colorReset)
-					}
-
-					if len(result.Errors) > 0 {
-						fmt.Printf("\n%sErrors:%s\n", colorYellow, colorReset)
-						for _, e := range result.Errors {
-							fmt.Printf("  %s•%s %v\n", colorYellow, colorReset, e)
-						}
-					}
-				}
-			}
-
-			// MCP sync if enabled
-			if includeMCP || cfg.IsMCPSyncEnabled() {
-				if err := runMCPPull(ctx, syncer); err != nil {
-					return err
-				}
-			}
-
-			// Rebuild prompt history from the freshly-pulled session files.
-			if rebuildHistory && !dryRun {
-				if err := runHistoryRebuild(); err != nil {
-					return fmt.Errorf("rebuilding history: %w", err)
-				}
-			}
-
-			return nil
+			return withDesktopRestart(cfg, restartDesktop, func() error {
+				return runPull(ctx, cfg, syncer, includeMCP, rebuildHistory)
+			})
 		},
 	}
 
@@ -1262,8 +1204,108 @@ Examples:
 	cmd.Flags().BoolVar(&force, "force", false, "Overwrite existing files without confirmation")
 	cmd.Flags().BoolVar(&includeMCP, "include-mcp", false, "Also sync MCP server configs from ~/.claude.json")
 	cmd.Flags().BoolVar(&rebuildHistory, "rebuild-history", false, "Rebuild ~/.claude/history.jsonl from session files after pulling")
+	cmd.Flags().BoolVar(&restartDesktop, "restart-desktop", false, "Quit Claude Desktop before pulling, and relaunch it afterward")
 
 	return cmd
+}
+
+// runPull does the actual pull work (progress reporting, MCP sync, history
+// rebuild) once the first-pull and dry-run cases have been ruled out.
+// Split out of pullCmd so it can run inside withDesktopRestart's closure.
+func runPull(ctx context.Context, cfg *config.Config, syncer *sync.Syncer, includeMCP, rebuildHistory bool) error {
+	if !quiet {
+		syncer.SetProgressFunc(func(event sync.ProgressEvent) {
+			if event.Error != nil {
+				fmt.Printf("\r%s✗%s %s: %v\n", colorYellow, colorReset, event.Path, event.Error)
+				return
+			}
+
+			switch event.Action {
+			case "scan":
+				if event.Complete {
+					fmt.Printf("\r%s✓%s Already up to date\n", colorGreen, colorReset)
+				} else {
+					fmt.Printf("%s⋯%s %s\n", colorDim, colorReset, event.Path)
+				}
+			case "download":
+				if event.Complete {
+					// Final newline after progress
+				} else {
+					// Clear line and show progress
+					progress := fmt.Sprintf("[%d/%d]", event.Current, event.Total)
+					shortPath := util.TruncatePath(event.Path, 50)
+					fmt.Printf("\r%s↓%s %s%s%s %s (%s)%s",
+						colorGreen, colorReset,
+						colorDim, progress, colorReset,
+						shortPath, util.FormatSize(event.Size),
+						strings.Repeat(" ", 10))
+				}
+			case "conflict":
+				fmt.Printf("\r%s⚠%s Conflict: %s (saved as .conflict)\n",
+					colorYellow, colorReset, event.Path)
+			}
+		})
+	}
+
+	result, err := syncer.Pull(ctx)
+	if err != nil {
+		return err
+	}
+
+	if !quiet {
+		fmt.Println() // Clear the progress line
+
+		if len(result.Downloaded) == 0 && len(result.Conflicts) == 0 && len(result.Errors) == 0 {
+			// Already printed "Already up to date"
+		} else {
+			// Summary
+			var parts []string
+			if len(result.Downloaded) > 0 {
+				parts = append(parts, fmt.Sprintf("%s%d downloaded%s", colorGreen, len(result.Downloaded), colorReset))
+			}
+			if len(result.Conflicts) > 0 {
+				parts = append(parts, fmt.Sprintf("%s%d conflicts%s", colorYellow, len(result.Conflicts), colorReset))
+			}
+			if len(result.Errors) > 0 {
+				parts = append(parts, fmt.Sprintf("%s%d failed%s", colorYellow, len(result.Errors), colorReset))
+			}
+			if len(parts) > 0 {
+				fmt.Printf("%s✓%s Pull complete: %s\n", colorGreen, colorReset, strings.Join(parts, ", "))
+			}
+
+			if len(result.Conflicts) > 0 {
+				fmt.Printf("\n%sConflicts (both local and remote changed):%s\n", colorYellow, colorReset)
+				for _, c := range result.Conflicts {
+					fmt.Printf("  %s•%s %s\n", colorYellow, colorReset, c)
+				}
+				fmt.Printf("\n%sLocal versions kept. Remote saved as .conflict files.%s\n", colorDim, colorReset)
+				fmt.Printf("%sRun '%sclaude-sync conflicts%s%s' to review and resolve.%s\n", colorDim, colorCyan, colorReset, colorDim, colorReset)
+			}
+
+			if len(result.Errors) > 0 {
+				fmt.Printf("\n%sErrors:%s\n", colorYellow, colorReset)
+				for _, e := range result.Errors {
+					fmt.Printf("  %s•%s %v\n", colorYellow, colorReset, e)
+				}
+			}
+		}
+	}
+
+	// MCP sync if enabled
+	if includeMCP || cfg.IsMCPSyncEnabled() {
+		if err := runMCPPull(ctx, syncer); err != nil {
+			return err
+		}
+	}
+
+	// Rebuild prompt history from the freshly-pulled session files.
+	if rebuildHistory {
+		if err := runHistoryRebuild(); err != nil {
+			return fmt.Errorf("rebuilding history: %w", err)
+		}
+	}
+
+	return nil
 }
 
 func statusCmd() *cobra.Command {
