@@ -264,7 +264,32 @@ claude-sync pull                    # Normal pull (prompts if existing files)
 claude-sync pull --dry-run          # Preview what would change
 claude-sync pull --force            # Skip confirmation prompts
 claude-sync pull --rebuild-history  # Also rebuild history.jsonl after pulling
+claude-sync pull --restart-desktop  # Quit Claude Desktop first, relaunch it after
 ```
+
+### Restarting Claude Desktop Around a Sync
+
+Claude Desktop can hold session files open (or be actively writing one),
+which can race a push/pull on the same machine. `--restart-desktop` (on both
+`push` and `pull`) quits Desktop first - gracefully, then forcefully if it
+doesn't exit in a few seconds - runs the sync, and relaunches it afterward,
+even if the sync itself fails:
+
+```bash
+claude-sync push --restart-desktop
+claude-sync pull --restart-desktop
+```
+
+It looks for Desktop under its usual per-OS process name (`Claude` on
+macOS/Windows, `claude-desktop` on Linux). If your install uses a different
+name, override it in `config.yaml`:
+
+```yaml
+desktop_process_name: my-claude-binary
+```
+
+It has no effect with `--dry-run` (nothing is written, so there's nothing to
+protect Desktop from).
 
 ### Rebuilding Prompt History
 
