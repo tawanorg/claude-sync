@@ -3,13 +3,15 @@ package storage
 import (
 	"context"
 	"fmt"
+	"io"
+	"strings"
 	"testing"
 )
 
 // MockStorage implements Storage interface for testing
 type MockStorage struct {
 	UploadFunc       func(ctx context.Context, key string, data []byte) error
-	DownloadFunc     func(ctx context.Context, key string) ([]byte, error)
+	DownloadFunc     func(ctx context.Context, key string) (io.ReadCloser, error)
 	DeleteFunc       func(ctx context.Context, key string) error
 	DeleteBatchFunc  func(ctx context.Context, keys []string) error
 	ListFunc         func(ctx context.Context, prefix string) ([]ObjectInfo, error)
@@ -24,7 +26,7 @@ func (m *MockStorage) Upload(ctx context.Context, key string, data []byte) error
 	return nil
 }
 
-func (m *MockStorage) Download(ctx context.Context, key string) ([]byte, error) {
+func (m *MockStorage) Download(ctx context.Context, key string) (io.ReadCloser, error) {
 	if m.DownloadFunc != nil {
 		return m.DownloadFunc(ctx, key)
 	}
@@ -194,8 +196,8 @@ func TestMockStorage_Interface(t *testing.T) {
 			}
 			return nil
 		},
-		DownloadFunc: func(ctx context.Context, key string) ([]byte, error) {
-			return []byte("downloaded-data"), nil
+		DownloadFunc: func(ctx context.Context, key string) (io.ReadCloser, error) {
+			return io.NopCloser(strings.NewReader("downloaded-data")), nil
 		},
 		BucketExistsFunc: func(ctx context.Context) (bool, error) {
 			return true, nil
@@ -208,9 +210,13 @@ func TestMockStorage_Interface(t *testing.T) {
 	}
 
 	// Test Download
-	data, err := mock.Download(ctx, "test-key")
+	rc, err := mock.Download(ctx, "test-key")
 	if err != nil {
 		t.Errorf("Download() error = %v", err)
+	}
+	data, err := io.ReadAll(rc)
+	if err != nil {
+		t.Errorf("reading Download() body error = %v", err)
 	}
 	if string(data) != "downloaded-data" {
 		t.Errorf("Download() = %q, want %q", string(data), "downloaded-data")

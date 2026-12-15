@@ -1,6 +1,8 @@
 package sync
 
 import (
+	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -110,9 +112,13 @@ func TestFullWorkflowWithLocalState(t *testing.T) {
 
 	// Simulate pull: decrypt files and verify content
 	for path, encrypted := range encryptedFiles {
-		decrypted, err := encryptor.Decrypt(encrypted)
+		decryptedReader, err := encryptor.Decrypt(bytes.NewReader(encrypted))
 		if err != nil {
 			t.Fatalf("Failed to decrypt file %s: %v", path, err)
+		}
+		decrypted, err := io.ReadAll(decryptedReader)
+		if err != nil {
+			t.Fatalf("Failed to read decrypted file %s: %v", path, err)
 		}
 
 		// Read original file and compare
@@ -186,9 +192,13 @@ func TestCrossDeviceSyncWithPassphrase(t *testing.T) {
 	}
 
 	// Decrypt on device 2
-	decrypted, err := enc2.Decrypt(encrypted)
+	decryptedReader, err := enc2.Decrypt(bytes.NewReader(encrypted))
 	if err != nil {
 		t.Fatalf("Device2: Failed to decrypt data encrypted on device1: %v", err)
+	}
+	decrypted, err := io.ReadAll(decryptedReader)
+	if err != nil {
+		t.Fatalf("Device2: Failed to read decrypted data: %v", err)
 	}
 
 	if string(decrypted) != string(testData) {

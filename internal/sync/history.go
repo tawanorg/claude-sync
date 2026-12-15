@@ -386,8 +386,22 @@ func writeHistoryFile(historyPath string, entries []mergedEntry) error {
 
 // forEachLine calls fn for every non-empty line, buffering at most
 // maxHistoryLineBytes per line. Longer lines (e.g. large tool-result payloads,
-// never prompts) are drained and skipped so memory stays bounded.
+// never prompts) are drained and skipped so memory stays bounded. Only safe
+// for reconstructing prompt history, where a skipped line was never a
+// candidate anyway; a merge must use forEachLineStrict instead, since
+// silently treating an oversized line as absent there means it can be
+// dropped from the bucket the next time the merged result is uploaded.
 func forEachLine(r io.Reader, fn func(line []byte)) error {
+	return scanLines(r, fn, false)
+}
+
+// forEachLineStrict is forEachLine, but returns an error instead of
+// silently draining and skipping a line over maxHistoryLineBytes.
+func forEachLineStrict(r io.Reader, fn func(line []byte)) error {
+	return scanLines(r, fn, true)
+}
+
+func scanLines(r io.Reader, fn func(line []byte), strict bool) error {
 	br := bufio.NewReaderSize(r, 64*1024)
 	for {
 		var line []byte
@@ -395,6 +409,9 @@ func forEachLine(r io.Reader, fn func(line []byte)) error {
 		for {
 			chunk, err := br.ReadSlice('\n')
 			if !tooLong && len(line)+len(chunk) > maxHistoryLineBytes {
+				if strict {
+					return fmt.Errorf("a line exceeds %d bytes; refusing to silently drop it from a merge", maxHistoryLineBytes)
+				}
 				tooLong = true
 				line = nil
 			}

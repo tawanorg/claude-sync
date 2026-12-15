@@ -48,18 +48,22 @@ func ValidatePath(path string) error {
 // Manager handles sync path and exclude filter operations.
 // It provides the business logic separate from config persistence.
 type Manager struct {
-	syncPaths  []string
-	excludes   []string
-	claudeDir  string
-	scope      string
-	defaultSet map[string]struct{}
+	syncPaths    []string
+	excludes     []string
+	pushExcludes []string // additional excludes applied to push only
+	pullExcludes []string // additional excludes applied to pull only
+	claudeDir    string
+	scope        string
+	defaultSet   map[string]struct{}
 }
 
-// NewManager creates a Manager with the given paths and excludes.
-// If claudeDir is empty, it defaults to ~/.claude. The scope determines which
-// path set counts as "default", so a sessions-scoped config is not shown or
-// reset against the full-scope list.
-func NewManager(syncPaths, excludes []string, claudeDir, scope string) *Manager {
+// NewManager creates a Manager with the given paths and excludes. pushExcludes
+// and pullExcludes are the directional excludes (config's push_exclude and
+// pull_exclude) layered on top of excludes in each direction — see
+// Config.IsPushExcluded / IsPullExcluded. If claudeDir is empty, it defaults
+// to ~/.claude. The scope determines which path set counts as "default", so
+// a sessions-scoped config is not shown or reset against the full-scope list.
+func NewManager(syncPaths, excludes, pushExcludes, pullExcludes []string, claudeDir, scope string) *Manager {
 	if claudeDir == "" {
 		home, _ := os.UserHomeDir()
 		claudeDir = filepath.Join(home, ".claude")
@@ -79,11 +83,13 @@ func NewManager(syncPaths, excludes []string, claudeDir, scope string) *Manager 
 	}
 
 	return &Manager{
-		syncPaths:  syncPaths,
-		excludes:   excludes,
-		claudeDir:  claudeDir,
-		scope:      scope,
-		defaultSet: defaultSet,
+		syncPaths:    syncPaths,
+		excludes:     excludes,
+		pushExcludes: pushExcludes,
+		pullExcludes: pullExcludes,
+		claudeDir:    claudeDir,
+		scope:        scope,
+		defaultSet:   defaultSet,
 	}
 }
 
@@ -92,9 +98,20 @@ func (m *Manager) SyncPaths() []string {
 	return m.syncPaths
 }
 
-// Excludes returns the current exclude patterns.
+// Excludes returns the current exclude patterns (applied to both push and
+// pull).
 func (m *Manager) Excludes() []string {
 	return m.excludes
+}
+
+// PushExcludes returns the current push-only exclude patterns.
+func (m *Manager) PushExcludes() []string {
+	return m.pushExcludes
+}
+
+// PullExcludes returns the current pull-only exclude patterns.
+func (m *Manager) PullExcludes() []string {
+	return m.pullExcludes
 }
 
 // AddResult contains the result of an Add operation.
@@ -233,10 +250,35 @@ type AddExcludeResult struct {
 	IsSyncPath    bool
 }
 
-// AddExclude adds a glob pattern to the exclude list.
-// Returns an error indicator if the pattern matches a top-level sync path
-// (user should use Remove instead).
+// AddExclude adds a glob pattern to the exclude list (applied to both push
+// and pull). Returns an error indicator if the pattern matches a top-level
+// sync path (user should use Remove instead).
 func (m *Manager) AddExclude(pattern string) AddExcludeResult {
+	return m.addExcludeTo(&m.excludes, pattern)
+}
+
+// AddPushExclude adds a glob pattern to the push-only exclude list: this
+// machine will no longer push matching paths, but can still pull them.
+// Returns an error indicator if the pattern matches a top-level sync path.
+func (m *Manager) AddPushExclude(pattern string) AddExcludeResult {
+	return m.addExcludeTo(&m.pushExcludes, pattern)
+}
+
+// AddPullExclude adds a glob pattern to the pull-only exclude list: this
+// machine will no longer pull matching paths, but can still push them.
+// Returns an error indicator if the pattern matches a top-level sync path.
+func (m *Manager) AddPullExclude(pattern string) AddExcludeResult {
+	return m.addExcludeTo(&m.pullExcludes, pattern)
+}
+
+// addExcludeTo implements AddExclude/AddPushExclude/AddPullExclude against
+// whichever list the caller points it at. A pattern already present in a
+// *different* list (e.g. already in the general excludes while adding to
+// push-only) is still added — the lists are independent, and effective
+// exclusion in a given direction is their union (see Config.IsPushExcluded
+// / IsPullExcluded), so duplication across lists is harmless, only
+// duplication *within* one list is rejected.
+func (m *Manager) addExcludeTo(list *[]string, pattern string) AddExcludeResult {
 	result := AddExcludeResult{}
 
 	// Check if it matches a sync path (should use Remove instead)
@@ -247,15 +289,15 @@ func (m *Manager) AddExclude(pattern string) AddExcludeResult {
 		}
 	}
 
-	// Check if already excluded
-	for _, e := range m.excludes {
+	// Check if already in this list
+	for _, e := range *list {
 		if e == pattern {
 			result.AlreadyExists = true
 			return result
 		}
 	}
 
-	m.excludes = append(m.excludes, pattern)
+	*list = append(*list, pattern)
 	result.Added = true
 	return result
 }
@@ -266,12 +308,28 @@ type RemoveExcludeResult struct {
 	NotFound bool
 }
 
-// RemoveExclude removes a pattern from the exclude list.
+// RemoveExclude removes a pattern from the exclude list (both directions).
 func (m *Manager) RemoveExclude(pattern string) RemoveExcludeResult {
+	return removeExcludeFrom(&m.excludes, pattern)
+}
+
+// RemovePushExclude removes a pattern from the push-only exclude list.
+func (m *Manager) RemovePushExclude(pattern string) RemoveExcludeResult {
+	return removeExcludeFrom(&m.pushExcludes, pattern)
+}
+
+// RemovePullExclude removes a pattern from the pull-only exclude list.
+func (m *Manager) RemovePullExclude(pattern string) RemoveExcludeResult {
+	return removeExcludeFrom(&m.pullExcludes, pattern)
+}
+
+// removeExcludeFrom implements RemoveExclude/RemovePushExclude/RemovePullExclude
+// against whichever list the caller points it at.
+func removeExcludeFrom(list *[]string, pattern string) RemoveExcludeResult {
 	result := RemoveExcludeResult{}
 
 	found := -1
-	for i, e := range m.excludes {
+	for i, e := range *list {
 		if e == pattern {
 			found = i
 			break
@@ -283,15 +341,18 @@ func (m *Manager) RemoveExclude(pattern string) RemoveExcludeResult {
 		return result
 	}
 
-	m.excludes = append(m.excludes[:found], m.excludes[found+1:]...)
+	*list = append((*list)[:found], (*list)[found+1:]...)
 	result.Removed = true
 	return result
 }
 
-// Reset restores default sync paths and clears all excludes.
+// Reset restores default sync paths and clears all excludes, including the
+// directional push/pull ones.
 func (m *Manager) Reset() {
 	m.syncPaths = append([]string{}, DefaultSyncPaths(m.scope)...)
 	m.excludes = nil
+	m.pushExcludes = nil
+	m.pullExcludes = nil
 }
 
 // IsDefault returns true if the path is a built-in default.
@@ -312,7 +373,21 @@ func (m *Manager) HasPath(path string) bool {
 
 // HasExclude returns true if the pattern is in the exclude list.
 func (m *Manager) HasExclude(pattern string) bool {
-	for _, e := range m.excludes {
+	return containsPattern(m.excludes, pattern)
+}
+
+// HasPushExclude returns true if the pattern is in the push-only exclude list.
+func (m *Manager) HasPushExclude(pattern string) bool {
+	return containsPattern(m.pushExcludes, pattern)
+}
+
+// HasPullExclude returns true if the pattern is in the pull-only exclude list.
+func (m *Manager) HasPullExclude(pattern string) bool {
+	return containsPattern(m.pullExcludes, pattern)
+}
+
+func containsPattern(list []string, pattern string) bool {
+	for _, e := range list {
 		if e == pattern {
 			return true
 		}
@@ -324,6 +399,8 @@ func (m *Manager) HasExclude(pattern string) bool {
 type Status struct {
 	SyncPaths       []string
 	Excludes        []string
+	PushExcludes    []string // push-only excludes, on top of Excludes
+	PullExcludes    []string // pull-only excludes, on top of Excludes
 	CustomPaths     []string // Non-default paths
 	RemovedDefaults []string // Defaults that were removed (in excludes)
 	IsCustomized    bool
@@ -332,8 +409,10 @@ type Status struct {
 // Status returns the current sync configuration status.
 func (m *Manager) Status() Status {
 	s := Status{
-		SyncPaths: m.syncPaths,
-		Excludes:  m.excludes,
+		SyncPaths:    m.syncPaths,
+		Excludes:     m.excludes,
+		PushExcludes: m.pushExcludes,
+		PullExcludes: m.pullExcludes,
 	}
 
 	// Find custom paths (not in defaults)
@@ -351,6 +430,7 @@ func (m *Manager) Status() Status {
 		}
 	}
 
-	s.IsCustomized = len(s.CustomPaths) > 0 || len(s.RemovedDefaults) > 0 || len(m.excludes) > 0
+	s.IsCustomized = len(s.CustomPaths) > 0 || len(s.RemovedDefaults) > 0 ||
+		len(m.excludes) > 0 || len(m.pushExcludes) > 0 || len(m.pullExcludes) > 0
 	return s
 }

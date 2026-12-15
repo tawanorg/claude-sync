@@ -10,21 +10,21 @@ import (
 
 func TestNewManager(t *testing.T) {
 	// With empty paths, should use defaults
-	m := NewManager(nil, nil, "/tmp/test", config.ScopeFull)
+	m := NewManager(nil, nil, nil, nil, "/tmp/test", config.ScopeFull)
 	if len(m.SyncPaths()) != len(DefaultSyncPaths(config.ScopeFull)) {
 		t.Errorf("Expected %d default paths, got %d", len(DefaultSyncPaths(config.ScopeFull)), len(m.SyncPaths()))
 	}
 
 	// With custom paths, should use those
 	custom := []string{"path1", "path2"}
-	m = NewManager(custom, nil, "/tmp/test", config.ScopeFull)
+	m = NewManager(custom, nil, nil, nil, "/tmp/test", config.ScopeFull)
 	if len(m.SyncPaths()) != 2 {
 		t.Errorf("Expected 2 paths, got %d", len(m.SyncPaths()))
 	}
 }
 
 func TestAddPath(t *testing.T) {
-	m := NewManager([]string{"existing"}, nil, "/tmp/nonexistent", config.ScopeFull)
+	m := NewManager([]string{"existing"}, nil, nil, nil, "/tmp/nonexistent", config.ScopeFull)
 
 	// Add new path
 	result := m.Add("newpath")
@@ -49,7 +49,7 @@ func TestAddPath(t *testing.T) {
 }
 
 func TestAddPathRemovesConflictingExcludes(t *testing.T) {
-	m := NewManager([]string{"a"}, []string{"b", "b/*", "c/**"}, "/tmp/test", config.ScopeFull)
+	m := NewManager([]string{"a"}, []string{"b", "b/*", "c/**"}, nil, nil, "/tmp/test", config.ScopeFull)
 
 	// Add 'b' should remove 'b' and 'b/*' excludes
 	result := m.Add("b")
@@ -65,7 +65,7 @@ func TestAddPathRemovesConflictingExcludes(t *testing.T) {
 }
 
 func TestRemovePath(t *testing.T) {
-	m := NewManager([]string{"CLAUDE.md", "custom"}, nil, "/tmp/test", config.ScopeFull)
+	m := NewManager([]string{"CLAUDE.md", "custom"}, nil, nil, nil, "/tmp/test", config.ScopeFull)
 
 	// Remove non-existent
 	result := m.Remove("nonexistent")
@@ -86,7 +86,7 @@ func TestRemovePath(t *testing.T) {
 	}
 
 	// Remove default path
-	m = NewManager([]string{"CLAUDE.md"}, nil, "/tmp/test", config.ScopeFull)
+	m = NewManager([]string{"CLAUDE.md"}, nil, nil, nil, "/tmp/test", config.ScopeFull)
 	result = m.Remove("CLAUDE.md")
 	if !result.Removed {
 		t.Error("Expected Removed=true")
@@ -109,7 +109,7 @@ func TestRemoveDefaultPathAddsExclude(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m := NewManager(nil, nil, claudeDir, config.ScopeFull)
+	m := NewManager(nil, nil, nil, nil, claudeDir, config.ScopeFull)
 
 	// Remove 'agents' (a directory)
 	result := m.Remove("agents")
@@ -124,7 +124,7 @@ func TestRemoveDefaultPathAddsExclude(t *testing.T) {
 }
 
 func TestAddExclude(t *testing.T) {
-	m := NewManager([]string{"plugins"}, []string{"existing/*"}, "/tmp/test", config.ScopeFull)
+	m := NewManager([]string{"plugins"}, []string{"existing/*"}, nil, nil, "/tmp/test", config.ScopeFull)
 
 	// Add new exclude
 	result := m.AddExclude("plugins/**/node_modules/**")
@@ -149,7 +149,7 @@ func TestAddExclude(t *testing.T) {
 }
 
 func TestRemoveExclude(t *testing.T) {
-	m := NewManager(nil, []string{"a/*", "b/**"}, "/tmp/test", config.ScopeFull)
+	m := NewManager(nil, []string{"a/*", "b/**"}, nil, nil, "/tmp/test", config.ScopeFull)
 
 	// Remove existing
 	result := m.RemoveExclude("a/*")
@@ -167,10 +167,78 @@ func TestRemoveExclude(t *testing.T) {
 	}
 }
 
+// TestDirectionalExcludesAreIndependentOfEachOtherAndOfGeneral is the
+// Manager-level counterpart to config.TestIsPushExcludedAndIsPullExcluded:
+// AddPushExclude/AddPullExclude/RemovePushExclude/RemovePullExclude must
+// operate on their own list, never the general one or each other's.
+func TestDirectionalExcludesAreIndependentOfEachOtherAndOfGeneral(t *testing.T) {
+	m := NewManager([]string{"plugins"}, nil, nil, nil, "/tmp/test", config.ScopeFull)
+
+	pushResult := m.AddPushExclude("projects/local-only/**")
+	if !pushResult.Added {
+		t.Error("expected push exclude to be added")
+	}
+	if !m.HasPushExclude("projects/local-only/**") {
+		t.Error("push exclude should be in PushExcludes()")
+	}
+	if m.HasExclude("projects/local-only/**") || m.HasPullExclude("projects/local-only/**") {
+		t.Error("a push-only exclude must not appear in the general or pull-only lists")
+	}
+
+	pullResult := m.AddPullExclude("projects/other-machine/**")
+	if !pullResult.Added {
+		t.Error("expected pull exclude to be added")
+	}
+	if !m.HasPullExclude("projects/other-machine/**") {
+		t.Error("pull exclude should be in PullExcludes()")
+	}
+	if m.HasExclude("projects/other-machine/**") || m.HasPushExclude("projects/other-machine/**") {
+		t.Error("a pull-only exclude must not appear in the general or push-only lists")
+	}
+
+	// A pattern already in the general list can still be added directionally
+	// — the lists are independent, and effective exclusion is their union.
+	m2 := NewManager(nil, []string{"shared/**"}, nil, nil, "/tmp/test", config.ScopeFull)
+	if result := m2.AddPushExclude("shared/**"); !result.Added {
+		t.Error("expected a pattern already in the general exclude list to still be addable to push-only")
+	}
+
+	// Adding a sync path directly as a directional exclude is rejected the
+	// same way AddExclude rejects it.
+	if result := m.AddPushExclude("plugins"); !result.IsSyncPath {
+		t.Error("expected IsSyncPath=true for a sync path added as a push exclude")
+	}
+	if result := m.AddPullExclude("plugins"); !result.IsSyncPath {
+		t.Error("expected IsSyncPath=true for a sync path added as a pull exclude")
+	}
+
+	// Duplicate add within the same list is rejected.
+	if result := m.AddPushExclude("projects/local-only/**"); !result.AlreadyExists {
+		t.Error("expected AlreadyExists=true for a duplicate push exclude")
+	}
+
+	if result := m.RemovePushExclude("projects/local-only/**"); !result.Removed {
+		t.Error("expected push exclude to be removed")
+	}
+	if m.HasPushExclude("projects/local-only/**") {
+		t.Error("push exclude should be gone after removal")
+	}
+	// Removing it from the pull-only list (where it never was) must not
+	// find it, and must not touch the push-only list.
+	if result := m.RemovePullExclude("projects/other-machine/**"); !result.Removed {
+		t.Error("expected pull exclude to be removed")
+	}
+	if result := m.RemovePushExclude("nonexistent"); !result.NotFound {
+		t.Error("expected NotFound=true for a pattern never added")
+	}
+}
+
 func TestReset(t *testing.T) {
 	m := NewManager(
 		[]string{"custom1", "custom2"},
 		[]string{"exclude1", "exclude2"},
+		[]string{"push-exclude1"},
+		[]string{"pull-exclude1"},
 		"/tmp/test",
 		config.ScopeFull,
 	)
@@ -183,10 +251,16 @@ func TestReset(t *testing.T) {
 	if len(m.Excludes()) != 0 {
 		t.Errorf("Expected 0 excludes after reset, got %d", len(m.Excludes()))
 	}
+	if len(m.PushExcludes()) != 0 {
+		t.Errorf("Expected 0 push excludes after reset, got %d", len(m.PushExcludes()))
+	}
+	if len(m.PullExcludes()) != 0 {
+		t.Errorf("Expected 0 pull excludes after reset, got %d", len(m.PullExcludes()))
+	}
 }
 
 func TestIsDefault(t *testing.T) {
-	m := NewManager(nil, nil, "/tmp/test", config.ScopeFull)
+	m := NewManager(nil, nil, nil, nil, "/tmp/test", config.ScopeFull)
 
 	if !m.IsDefault("CLAUDE.md") {
 		t.Error("CLAUDE.md should be a default")
@@ -201,7 +275,7 @@ func TestIsDefault(t *testing.T) {
 
 func TestStatus(t *testing.T) {
 	// Default state
-	m := NewManager(nil, nil, "/tmp/test", config.ScopeFull)
+	m := NewManager(nil, nil, nil, nil, "/tmp/test", config.ScopeFull)
 	status := m.Status()
 	if status.IsCustomized {
 		t.Error("Default manager should not be customized")
@@ -221,15 +295,30 @@ func TestStatus(t *testing.T) {
 	}
 
 	// Remove default and check removed defaults tracking
-	m = NewManager(nil, []string{"CLAUDE.md/*"}, "/tmp/test", config.ScopeFull)
+	m = NewManager(nil, []string{"CLAUDE.md/*"}, nil, nil, "/tmp/test", config.ScopeFull)
 	status = m.Status()
 	if len(status.RemovedDefaults) != 1 {
 		t.Errorf("Expected 1 removed default, got %d", len(status.RemovedDefaults))
 	}
+
+	// A push-only or pull-only exclude alone (no general exclude or custom
+	// path) must still mark the config as customized, and surface in its
+	// own Status field.
+	m = NewManager(nil, nil, []string{"projects/local-only/**"}, nil, "/tmp/test", config.ScopeFull)
+	status = m.Status()
+	if !status.IsCustomized {
+		t.Error("a push-only exclude alone should count as customized")
+	}
+	if len(status.PushExcludes) != 1 || status.PushExcludes[0] != "projects/local-only/**" {
+		t.Errorf("expected PushExcludes to report the push-only exclude, got %v", status.PushExcludes)
+	}
+	if len(status.PullExcludes) != 0 {
+		t.Errorf("expected no pull excludes, got %v", status.PullExcludes)
+	}
 }
 
 func TestHasPath(t *testing.T) {
-	m := NewManager([]string{"a", "b"}, nil, "/tmp/test", config.ScopeFull)
+	m := NewManager([]string{"a", "b"}, nil, nil, nil, "/tmp/test", config.ScopeFull)
 
 	if !m.HasPath("a") {
 		t.Error("Should have path 'a'")
@@ -240,7 +329,7 @@ func TestHasPath(t *testing.T) {
 }
 
 func TestHasExclude(t *testing.T) {
-	m := NewManager(nil, []string{"*.tmp", "cache/**"}, "/tmp/test", config.ScopeFull)
+	m := NewManager(nil, []string{"*.tmp", "cache/**"}, nil, nil, "/tmp/test", config.ScopeFull)
 
 	if !m.HasExclude("*.tmp") {
 		t.Error("Should have exclude '*.tmp'")
@@ -258,7 +347,7 @@ func TestIntegrationWorkflow(t *testing.T) {
 	}
 
 	// Start fresh
-	m := NewManager(nil, nil, claudeDir, config.ScopeFull)
+	m := NewManager(nil, nil, nil, nil, claudeDir, config.ScopeFull)
 
 	// 1. Remove a default path
 	result := m.Remove("history.jsonl")
@@ -276,7 +365,7 @@ func TestIntegrationWorkflow(t *testing.T) {
 	// 2. Simulate re-adding with the saved state (like after config reload)
 	// This simulates: user removed history.jsonl, config was saved with
 	// modified syncPaths (without history.jsonl) and excludes (with history.jsonl)
-	m = NewManager(currentPaths, currentExcludes, claudeDir, config.ScopeFull)
+	m = NewManager(currentPaths, currentExcludes, nil, nil, claudeDir, config.ScopeFull)
 
 	// Verify history.jsonl is NOT in sync paths but IS in excludes
 	if m.HasPath("history.jsonl") {

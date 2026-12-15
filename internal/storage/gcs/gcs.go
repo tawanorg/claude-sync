@@ -73,25 +73,15 @@ func (c *Client) Upload(ctx context.Context, key string, data []byte) error {
 	return nil
 }
 
-// Download retrieves data for the given key
-func (c *Client) Download(ctx context.Context, key string) ([]byte, error) {
+// Download retrieves data for the given key as a stream, bounded to
+// storage.MaxDownloadSize. The caller must close it.
+func (c *Client) Download(ctx context.Context, key string) (io.ReadCloser, error) {
 	rc, err := c.client.Bucket(c.bucket).Object(key).NewReader(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open %s: %w", key, err)
 	}
-	defer func() { _ = rc.Close() }()
 
-	// Limit download size to prevent memory exhaustion
-	limited := io.LimitReader(rc, appstorage.MaxDownloadSize+1)
-	data, err := io.ReadAll(limited)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read %s: %w", key, err)
-	}
-	if int64(len(data)) > appstorage.MaxDownloadSize {
-		return nil, fmt.Errorf("file %s exceeds maximum download size of %d bytes", key, appstorage.MaxDownloadSize)
-	}
-
-	return data, nil
+	return appstorage.LimitReadCloser(rc, key, appstorage.MaxDownloadSize), nil
 }
 
 // Delete removes the object with the given key
@@ -160,6 +150,9 @@ func (c *Client) List(ctx context.Context, prefix string) ([]appstorage.ObjectIn
 func (c *Client) Head(ctx context.Context, key string) (*appstorage.ObjectInfo, error) {
 	attrs, err := c.client.Bucket(c.bucket).Object(key).Attrs(ctx)
 	if err != nil {
+		if errors.Is(err, storage.ErrObjectNotExist) {
+			return nil, fmt.Errorf("%s: %w", key, appstorage.ErrNotFound)
+		}
 		return nil, err
 	}
 

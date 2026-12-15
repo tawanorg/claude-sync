@@ -56,17 +56,17 @@ func (e *Encryptor) Encrypt(plaintext []byte) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func (e *Encryptor) Decrypt(ciphertext []byte) ([]byte, error) {
-	r, err := age.Decrypt(bytes.NewReader(ciphertext), e.identity)
+// Decrypt returns a streaming reader over r's plaintext. The age header
+// (which is what actually fails on a key mismatch) is verified before this
+// returns; the caller drives decryption of the body by reading. This lets
+// callers handling large objects (session transcripts, history.jsonl) chain
+// straight into decompression without ever buffering the whole ciphertext
+// and plaintext in memory at the same time.
+func (e *Encryptor) Decrypt(r io.Reader) (io.Reader, error) {
+	plaintext, err := age.Decrypt(r, e.identity)
 	if err != nil {
 		return nil, fmt.Errorf("failed to decrypt: %w", err)
 	}
-
-	plaintext, err := io.ReadAll(r)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read decrypted data: %w", err)
-	}
-
 	return plaintext, nil
 }
 

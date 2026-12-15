@@ -2,11 +2,13 @@ package webdav
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tawanorg/claude-sync/internal/storage"
 )
@@ -93,6 +95,107 @@ func TestNew(t *testing.T) {
 				t.Error("New() returned nil client without error")
 			}
 		})
+	}
+}
+
+// New must wire up a DialTLSContext that serializes handshakes - raising
+// MaxIdleConnsPerHost alone only prevents re-handshaking once connections
+// exist in the pool, not the cold-start burst when a fresh client has none
+// yet.
+func TestNew_SerializesTLSHandshakes(t *testing.T) {
+	client, err := New(&storage.StorageConfig{
+		WebDAVURL:      "https://cloud.example.com/dav/",
+		WebDAVUsername: "user",
+		WebDAVPassword: "pass",
+	})
+	if err != nil {
+		t.Fatalf("New() failed: %v", err)
+	}
+	c, ok := client.(*Client)
+	if !ok {
+		t.Fatalf("New() returned %T, want *Client", client)
+	}
+	transport, ok := c.httpClient.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("Transport is %T, want *http.Transport", c.httpClient.Transport)
+	}
+	if transport.DialTLSContext == nil {
+		t.Error("expected DialTLSContext to be set so handshakes are serialized")
+	}
+}
+
+// Verifies serializeTLSHandshakes actually serializes: with the shared
+// handshake mutex already held (simulating a handshake in flight), a
+// second dial must block on it instead of racing its own handshake
+// concurrently, and must proceed once the mutex is released.
+func TestSerializeTLSHandshakes_BlocksOnConcurrentHandshake(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	tlsConfig := server.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	tlsConfig.ServerName = "" // exercise serializeTLSHandshakes' own ServerName-from-addr fallback
+	dial := serializeTLSHandshakes(nil, tlsConfig)
+	addr := strings.TrimPrefix(server.URL, "https://")
+
+	tlsHandshakeSem <- struct{}{}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		conn, err := dial(context.Background(), "tcp", addr)
+		if err == nil {
+			_ = conn.Close()
+		}
+	}()
+
+	select {
+	case <-done:
+		t.Fatal("dial completed while the handshake semaphore was already held - handshakes are not serialized")
+	case <-time.After(150 * time.Millisecond):
+		// Still blocked on the semaphore, as expected.
+	}
+
+	<-tlsHandshakeSem
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("dial never completed after the handshake semaphore was released")
+	}
+}
+
+// A dial whose context is canceled while waiting for the handshake
+// semaphore must unwind on that cancellation instead of staying blocked
+// until an unrelated stalled handshake finishes - a plain sync.Mutex can't
+// be acquired with a context, which is why this uses a channel semaphore.
+func TestSerializeTLSHandshakes_UnblocksOnContextCancellation(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	tlsConfig := server.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	dial := serializeTLSHandshakes(nil, tlsConfig)
+	addr := strings.TrimPrefix(server.URL, "https://")
+
+	tlsHandshakeSem <- struct{}{}
+	defer func() { <-tlsHandshakeSem }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := dial(ctx, "tcp", addr)
+		done <- err
+	}()
+
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected an error once the context was canceled while waiting for the handshake semaphore")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("dial did not unblock after its context was canceled - it waited on the semaphore unconditionally")
 	}
 }
 
@@ -230,9 +333,14 @@ func TestDownload(t *testing.T) {
 		httpClient: server.Client(),
 	}
 
-	data, err := client.Download(context.Background(), "test.age")
+	rc, err := client.Download(context.Background(), "test.age")
 	if err != nil {
 		t.Errorf("Download() error = %v", err)
+	}
+	defer func() { _ = rc.Close() }()
+	data, err := io.ReadAll(rc)
+	if err != nil {
+		t.Errorf("reading Download() body error = %v", err)
 	}
 	if string(data) != string(expectedData) {
 		t.Errorf("Download() = %q, want %q", string(data), string(expectedData))

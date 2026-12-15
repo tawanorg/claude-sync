@@ -40,7 +40,9 @@ func (s *Syncer) MigratePaths(ctx context.Context) (*MigrateResult, error) {
 		if seg, _, ok := splitProjectsPath(raw); !ok || strings.HasPrefix(seg, tokenPrefix) {
 			continue // already normalized
 		}
-		if s.isExcluded(raw) {
+		// Migrating re-uploads the file under its normalized key - a push,
+		// so this follows push-exclude.
+		if s.isPushExcluded(raw) {
 			continue
 		}
 		normalized := s.paths.NormalizeRelPath(raw)

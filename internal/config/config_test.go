@@ -413,6 +413,66 @@ func TestIsExcluded(t *testing.T) {
 	}
 }
 
+// TestIsPushExcludedAndIsPullExcluded covers the directional split itself
+// (the glob matching it shares with IsExcluded is already covered above):
+// Exclude applies to both directions, PushExclude only narrows push, and
+// PullExclude only narrows pull — each independently of the other.
+func TestIsPushExcludedAndIsPullExcluded(t *testing.T) {
+	cfg := &Config{
+		Exclude:     []string{"history.jsonl"},
+		PushExclude: []string{"projects/local-only/**"},
+		PullExclude: []string{"projects/other-machine/**"},
+	}
+
+	tests := []struct {
+		name      string
+		path      string
+		wantPush  bool
+		wantPull  bool
+		rationale string
+	}{
+		{
+			name:      "general exclude blocks both directions",
+			path:      "history.jsonl",
+			wantPush:  true,
+			wantPull:  true,
+			rationale: "Exclude applies regardless of direction",
+		},
+		{
+			name:      "push-excluded path can still be pulled",
+			path:      "projects/local-only/session.jsonl",
+			wantPush:  true,
+			wantPull:  false,
+			rationale: "a machine-local session: push it to back it up, but another machine should still be able to pull it if it ever needed to",
+		},
+		{
+			name:      "pull-excluded path can still be pushed",
+			path:      "projects/other-machine/session.jsonl",
+			wantPush:  false,
+			wantPull:  true,
+			rationale: "backed up from elsewhere: this machine never downloads it, but would still push it if it somehow existed locally",
+		},
+		{
+			name:      "unrelated path is excluded from neither",
+			path:      "projects/shared/session.jsonl",
+			wantPush:  false,
+			wantPull:  false,
+			rationale: "nothing matches any list",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := cfg.IsPushExcluded(tt.path); got != tt.wantPush {
+				t.Errorf("IsPushExcluded(%q) = %v, want %v (%s)", tt.path, got, tt.wantPush, tt.rationale)
+			}
+			if got := cfg.IsPullExcluded(tt.path); got != tt.wantPull {
+				t.Errorf("IsPullExcluded(%q) = %v, want %v (%s)", tt.path, got, tt.wantPull, tt.rationale)
+			}
+		})
+	}
+}
+
 func TestGetEffectiveSyncPaths(t *testing.T) {
 	tests := []struct {
 		name      string

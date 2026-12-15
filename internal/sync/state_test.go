@@ -416,6 +416,51 @@ func TestDetectChangesWithExclude(t *testing.T) {
 	}
 }
 
+// TestDetectChangesDoesNotDeleteNewlyExcludedFile guards a real bug (PR #86
+// review): a file already tracked in state, now covered by a newly-added
+// exclude pattern, is absent from GetLocalFiles' result because it was
+// filtered out there - not because it was deleted from disk. Without this
+// check, that absence was indistinguishable from an actual deletion, so
+// the next push issued a DeleteBatch for it, destroying the remote copy
+// that push-only exclusion is documented to leave available for pulls
+// elsewhere. The file still exists on disk throughout this test.
+func TestDetectChangesDoesNotDeleteNewlyExcludedFile(t *testing.T) {
+	tmpDir := t.TempDir()
+	state := NewState()
+
+	if err := os.WriteFile(filepath.Join(tmpDir, "settings.json"), []byte("{}"), 0644); err != nil {
+		t.Fatalf("Failed to create file: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "secret.json"), []byte("{}"), 0644); err != nil {
+		t.Fatalf("Failed to create file: %v", err)
+	}
+
+	// Track both files as already pushed, as if they were synced before
+	// "secret.json" was added to an exclude list.
+	state.Files["settings.json"] = &FileState{Hash: "x"}
+	state.Files["secret.json"] = &FileState{Hash: "y"}
+	hashSettings, err := HashFile(filepath.Join(tmpDir, "settings.json"))
+	if err != nil {
+		t.Fatalf("HashFile: %v", err)
+	}
+	state.Files["settings.json"].Hash = hashSettings
+
+	excludeFn := func(relPath string) bool { return relPath == "secret.json" }
+	changes, err := state.DetectChanges(tmpDir, []string{"settings.json", "secret.json"}, excludeFn)
+	if err != nil {
+		t.Fatalf("DetectChanges with exclude failed: %v", err)
+	}
+
+	for _, c := range changes {
+		if c.Path == "secret.json" {
+			t.Fatalf("secret.json must not be reported as a change (got action %q) - it still exists on disk, it's just excluded", c.Action)
+		}
+	}
+	if _, stillTracked := state.Files["secret.json"]; !stillTracked {
+		t.Fatalf("secret.json's state entry should be untouched by exclusion, not removed")
+	}
+}
+
 func TestIsEmpty(t *testing.T) {
 	state := NewState()
 

@@ -42,8 +42,26 @@ type Config struct {
 	// Common fields
 	EncryptionKey string `yaml:"encryption_key_path"`
 
-	// Exclude patterns (glob-style) for paths to skip during sync
+	// Exclude patterns (glob-style) for paths to skip during sync, in both
+	// directions. PushExclude and PullExclude add directional exclusions on
+	// top of this: a path excluded here is never pushed or pulled by this
+	// machine regardless of what else is set, matching every config written
+	// before those fields existed.
 	Exclude []string `yaml:"exclude,omitempty"`
+
+	// PushExclude lists additional patterns (same glob syntax as Exclude)
+	// that are only excluded from push on this machine — a pull can still
+	// bring them down. Lets a session meant to stay off other machines (e.g.
+	// one that only makes sense on this machine's own hardware) still get
+	// backed up from here without that machine's own PullExclude needing to
+	// duplicate the pattern.
+	PushExclude []string `yaml:"push_exclude,omitempty"`
+
+	// PullExclude lists additional patterns that are only excluded from pull
+	// on this machine — a push from here can still upload them. Lets a
+	// machine opt out of downloading sessions that were pushed from
+	// elsewhere and are backed up but not meant to clutter this machine.
+	PullExclude []string `yaml:"pull_exclude,omitempty"`
 
 	// Scope selects which subset of ~/.claude to sync: "full" (default, empty)
 	// or "sessions" (portable conversation data only). See ScopedSyncPaths.
@@ -317,17 +335,37 @@ func (c *Config) SetMCPSync(enabled bool) {
 	c.MCPSync = &enabled
 }
 
-// IsExcluded returns true if the given relative path matches any exclude pattern.
-// Patterns support:
+// IsExcluded returns true if the given relative path matches any pattern in
+// Exclude — the patterns that apply to both push and pull. Patterns support:
 //   - Full doublestar glob syntax including ** for recursive matching
 //   - Examples: "**/.git/**", "*.tmp", "plugins/cache/**", "projects/*/node_modules/**"
 //   - Directory prefix (e.g. "plugins/marketplace" matches everything under it)
 //   - Filename glob (e.g. "*.tmp" matches "foo/bar/file.tmp")
 func (c *Config) IsExcluded(relPath string) bool {
+	return matchesAnyPattern(relPath, c.Exclude)
+}
+
+// IsPushExcluded returns true if relPath should be skipped when pushing:
+// matched by Exclude (both directions) or PushExclude (push only). A path
+// that's push-excluded can still be pulled down from elsewhere.
+func (c *Config) IsPushExcluded(relPath string) bool {
+	return matchesAnyPattern(relPath, c.Exclude) || matchesAnyPattern(relPath, c.PushExclude)
+}
+
+// IsPullExcluded returns true if relPath should be skipped when pulling:
+// matched by Exclude (both directions) or PullExclude (pull only). A path
+// that's pull-excluded can still be pushed from here.
+func (c *Config) IsPullExcluded(relPath string) bool {
+	return matchesAnyPattern(relPath, c.Exclude) || matchesAnyPattern(relPath, c.PullExclude)
+}
+
+// matchesAnyPattern reports whether relPath matches any glob in patterns,
+// using the same rules IsExcluded has always documented (see its comment).
+func matchesAnyPattern(relPath string, patterns []string) bool {
 	// Normalize path separators for consistent matching
 	relPath = filepath.ToSlash(relPath)
 
-	for _, pattern := range c.Exclude {
+	for _, pattern := range patterns {
 		// Normalize pattern separators
 		pattern = filepath.ToSlash(pattern)
 

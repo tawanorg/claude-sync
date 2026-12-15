@@ -322,6 +322,43 @@ exclude:
 ```
 
 Patterns use glob syntax and are matched against paths relative to `~/.claude`.
+`exclude` applies to both push and pull.
+
+### Directional Excludes (Push-only / Pull-only)
+
+Sometimes a path should only be excluded in one direction — most commonly
+when a session is meant to stay local to the machine that created it (say,
+a project that needs Bluetooth access only that laptop has), but you still
+want it backed up. `push_exclude` and `pull_exclude` layer on top of
+`exclude`, one direction at a time:
+
+```yaml
+# On the machine the session belongs to: nothing needed — it pushes
+# normally, so the session still gets backed up to the bucket.
+
+# On every *other* machine, so they don't download a copy they'll never use:
+pull_exclude:
+  - "projects/C--Users-alice-bluetooth-tool/**"
+```
+
+- A path in `push_exclude` is never uploaded **from this machine**, but can
+  still be pulled down (e.g. a copy pushed by another machine before this
+  machine's config excluded it).
+- A path in `pull_exclude` is never downloaded **to this machine**, but
+  this machine can still push it (so it still gets backed up even though
+  it doesn't belong anywhere else).
+- Effective push exclusion = `exclude` ∪ `push_exclude`. Effective pull
+  exclusion = `exclude` ∪ `pull_exclude`. The two directional lists never
+  affect each other.
+
+Manage them with `claude-sync paths exclude --push-only` / `--pull-only`
+(and the matching `unexclude` flags) instead of editing the YAML by hand:
+
+```bash
+claude-sync paths exclude "projects/my-local-only-project/**" --pull-only
+claude-sync paths list   # shows Exclude Filters, Push-only, and Pull-only separately
+claude-sync paths unexclude "projects/my-local-only-project/**" --pull-only
+```
 
 ## Shell Integration
 

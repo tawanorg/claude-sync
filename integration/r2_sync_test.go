@@ -12,6 +12,7 @@ package integration
 import (
 	"context"
 	"crypto/sha256"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -574,18 +575,26 @@ func verifyKeyMatchesRemote(ctx context.Context, store storage.Storage, keyPath 
 		return nil
 	}
 
-	encrypted, err := store.Download(ctx, testObj.Key)
+	rc, err := store.Download(ctx, testObj.Key)
 	if err != nil {
 		return nil
 	}
+	defer func() { _ = rc.Close() }()
 
 	enc, err := crypto.NewEncryptor(keyPath)
 	if err != nil {
 		return err
 	}
 
-	_, err = enc.Decrypt(encrypted)
+	// Decrypt is lazy now (it streams): the age header — what actually
+	// fails on a key mismatch — is checked before it returns, but a
+	// truncated/corrupt encrypted body would otherwise only surface while
+	// reading, so the reader must be consumed to actually verify it.
+	plain, err := enc.Decrypt(rc)
 	if err != nil {
+		return &keyMismatchError{wrapped: err}
+	}
+	if _, err := io.Copy(io.Discard, plain); err != nil {
 		return &keyMismatchError{wrapped: err}
 	}
 

@@ -83,8 +83,9 @@ func (c *Client) Upload(ctx context.Context, key string, data []byte) error {
 	return nil
 }
 
-// Download retrieves data for the given key
-func (c *Client) Download(ctx context.Context, key string) ([]byte, error) {
+// Download retrieves data for the given key as a stream, bounded to
+// storage.MaxDownloadSize. The caller must close it.
+func (c *Client) Download(ctx context.Context, key string) (io.ReadCloser, error) {
 	result, err := c.client.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String(c.bucket),
 		Key:    aws.String(key),
@@ -92,19 +93,8 @@ func (c *Client) Download(ctx context.Context, key string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to download %s: %w", key, err)
 	}
-	defer func() { _ = result.Body.Close() }()
 
-	// Limit download size to prevent memory exhaustion
-	limited := io.LimitReader(result.Body, storage.MaxDownloadSize+1)
-	data, err := io.ReadAll(limited)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read %s: %w", key, err)
-	}
-	if int64(len(data)) > storage.MaxDownloadSize {
-		return nil, fmt.Errorf("file %s exceeds maximum download size of %d bytes", key, storage.MaxDownloadSize)
-	}
-
-	return data, nil
+	return storage.LimitReadCloser(result.Body, key, storage.MaxDownloadSize), nil
 }
 
 // Delete removes the object with the given key
@@ -200,6 +190,10 @@ func (c *Client) Head(ctx context.Context, key string) (*storage.ObjectInfo, err
 		Key:    aws.String(key),
 	})
 	if err != nil {
+		var notFound *types.NotFound
+		if errors.As(err, &notFound) {
+			return nil, fmt.Errorf("%s: %w", key, storage.ErrNotFound)
+		}
 		return nil, err
 	}
 

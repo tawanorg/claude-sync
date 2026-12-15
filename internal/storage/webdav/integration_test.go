@@ -3,6 +3,7 @@ package webdav
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -173,9 +174,14 @@ func TestWebDAVFullCycle(t *testing.T) {
 	}
 
 	// Test Download
-	downloaded, err := client.Download(ctx, testKey)
+	downloadRC, err := client.Download(ctx, testKey)
 	if err != nil {
 		t.Fatalf("Download() failed: %v", err)
+	}
+	downloaded, err := io.ReadAll(downloadRC)
+	_ = downloadRC.Close()
+	if err != nil {
+		t.Fatalf("reading Download() body failed: %v", err)
 	}
 	if string(downloaded) != string(testData) {
 		t.Errorf("Download() returned %q, want %q", string(downloaded), string(testData))
