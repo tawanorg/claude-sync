@@ -59,6 +59,12 @@ type Config struct {
 	// compatibility with existing configs.
 	MCPSync *bool `yaml:"mcp_sync,omitempty"`
 
+	// DesktopProcessName overrides the exact process name "push --restart-desktop"
+	// / "pull --restart-desktop" looks for, in case Claude Desktop isn't
+	// installed under its usual name on this machine. Empty uses the per-OS
+	// default (see internal/appctl).
+	DesktopProcessName string `yaml:"desktop_process_name,omitempty"`
+
 	// PathMap maps local directory prefixes to shared token names so project
 	// sessions stay resumable across devices with different layouts.
 	// The home directory is always mapped (token HOME); add entries here when
