@@ -787,3 +787,47 @@ func TestPushKeepsRemoteKeyOfLiveFileUnderOtherSpelling(t *testing.T) {
 		t.Errorf("state entry %s of the live file was removed", local)
 	}
 }
+
+// Another device's sessions arrive in a project folder the VS Code extension
+// already created here as "c--...". They must be tracked under that spelling:
+// on Windows the next push would otherwise take them for deleted and remove
+// them from remote storage.
+func TestPulledFilesInLowercaseDriveFolderSurviveNextPush(t *testing.T) {
+	env := setupTestEnv(t)
+	ctx := context.Background()
+	mapper, err := NewPathMapper(`C:\Users\alice`, map[string]string{`C:\Users\alice\code`: "CODE"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.syncer.paths = mapper
+
+	const folder = "projects/c--Users-alice-code-app/"
+	const remoteKey = "projects/${CODE}-app/theirs.jsonl.age"
+	writeFile(t, env.claudeDir, folder+"mine.jsonl", `{"n":1}`)
+	encrypted, err := env.syncer.encryptor.Encrypt([]byte(`{"n":2}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.store.Upload(ctx, remoteKey, encrypted); err != nil {
+		t.Fatal(err)
+	}
+
+	pull, err := env.syncer.Pull(ctx)
+	if err != nil {
+		t.Fatalf("Pull failed: %v", err)
+	}
+	if len(pull.Downloaded) != 1 || pull.Downloaded[0] != folder+"theirs.jsonl" {
+		t.Errorf("downloaded %v, want [%s]", pull.Downloaded, folder+"theirs.jsonl")
+	}
+
+	push, err := env.syncer.Push(ctx)
+	if err != nil {
+		t.Fatalf("Push failed: %v", err)
+	}
+	if len(push.Deleted) != 0 {
+		t.Errorf("push reported deletes: %v", push.Deleted)
+	}
+	if _, err := env.store.Head(ctx, remoteKey); err != nil {
+		t.Errorf("push removed the pulled session from remote storage: %v", err)
+	}
+}
