@@ -20,6 +20,7 @@ import (
 
 	// Register storage adapters
 	_ "github.com/tawanorg/claude-sync/internal/storage/gcs"
+	_ "github.com/tawanorg/claude-sync/internal/storage/gdrive"
 	_ "github.com/tawanorg/claude-sync/internal/storage/r2"
 	_ "github.com/tawanorg/claude-sync/internal/storage/s3"
 )

@@ -205,6 +205,61 @@ func TestStorageConfig_Validate(t *testing.T) {
 			},
 			wantErr: false,
 		},
+		{
+			name: "valid Google Drive config",
+			config: StorageConfig{
+				Provider:          ProviderGDrive,
+				Bucket:            "claude-sync",
+				OAuthClientID:     "id",
+				OAuthClientSecret: "secret",
+				OAuthRefreshToken: "token",
+			},
+			wantErr: false,
+		},
+		{
+			name: "Google Drive missing folder",
+			config: StorageConfig{
+				Provider:          ProviderGDrive,
+				OAuthClientID:     "id",
+				OAuthClientSecret: "secret",
+				OAuthRefreshToken: "token",
+			},
+			wantErr: true,
+			errMsg:  "bucket is required",
+		},
+		{
+			name: "Google Drive missing client ID",
+			config: StorageConfig{
+				Provider:          ProviderGDrive,
+				Bucket:            "claude-sync",
+				OAuthClientSecret: "secret",
+				OAuthRefreshToken: "token",
+			},
+			wantErr: true,
+			errMsg:  "oauth_client_id is required",
+		},
+		{
+			name: "Google Drive missing client secret",
+			config: StorageConfig{
+				Provider:          ProviderGDrive,
+				Bucket:            "claude-sync",
+				OAuthClientID:     "id",
+				OAuthRefreshToken: "token",
+			},
+			wantErr: true,
+			errMsg:  "oauth_client_secret is required",
+		},
+		{
+			name: "Google Drive missing refresh token",
+			config: StorageConfig{
+				Provider:          ProviderGDrive,
+				Bucket:            "claude-sync",
+				OAuthClientID:     "id",
+				OAuthClientSecret: "secret",
+			},
+			wantErr: true,
+			errMsg:  "oauth_refresh_token is required",
+		},
 	}
 
 	for _, tt := range tests {

@@ -5,8 +5,13 @@ VERSION?=$(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
 BUILD_DIR=bin
 GO=go
 
+# Optional Google Drive OAuth client to build in, so users can sign in without
+# registering their own (type "Desktop app")
+GDRIVE_CLIENT_ID?=
+GDRIVE_CLIENT_SECRET?=
+
 # Build flags
-LDFLAGS=-ldflags "-s -w -X main.version=$(VERSION)"
+LDFLAGS=-ldflags "-s -w -X main.version=$(VERSION) -X main.gdriveClientID=$(GDRIVE_CLIENT_ID) -X main.gdriveClientSecret=$(GDRIVE_CLIENT_SECRET)"
 
 # Default target
 all: build

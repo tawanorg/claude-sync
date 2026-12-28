@@ -8,7 +8,7 @@ Sync your Claude Code sessions across devices with encrypted cloud storage.
 - **Interactive setup**: Natural conversation-based configuration via `/sync-init`
 - **Auto-sync**: Automatically pushes changes on session end or after 5 minutes idle
 - **End-to-end encryption**: All files encrypted with age before upload
-- **Multi-provider**: Supports Cloudflare R2, AWS S3, and Google Cloud Storage
+- **Multi-provider**: Supports Cloudflare R2, AWS S3, Google Cloud Storage, and Google Drive
 
 ## Installation
 
@@ -49,7 +49,7 @@ Run the configuration wizard:
 ```
 
 Claude will walk you through:
-1. Selecting a storage provider (R2, S3, or GCS)
+1. Selecting a storage provider (R2, S3, GCS, or Google Drive)
 2. Entering your credentials
 3. Setting an encryption passphrase
 

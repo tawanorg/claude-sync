@@ -33,7 +33,7 @@ Claude Sync provides:
 |---------|-------------|
 | **End-to-end encryption** | Files encrypted with [age](https://github.com/FiloSottile/age) before upload |
 | **Passphrase-based keys** | Same passphrase = same key on any device (no file copying) |
-| **Multi-cloud storage** | Cloudflare R2, Amazon S3, or Google Cloud Storage |
+| **Multi-cloud storage** | Cloudflare R2, Amazon S3, Google Cloud Storage, or Google Drive |
 | **Interactive wizard** | Arrow-key driven setup with validation |
 | **Conflict detection** | Automatic detection and resolution of concurrent edits |
 | **Self-updating** | Built-in version management |
@@ -47,6 +47,7 @@ Claude Sync provides:
 | **Cloudflare R2** | 10GB storage, no egress fees | Personal use (recommended) |
 | **Amazon S3** | 5GB (12 months) | AWS users, enterprise |
 | **Google Cloud Storage** | 5GB | GCP users, enterprise |
+| **Google Drive** | 15GB (shared with Gmail and Photos) | Anyone with a Google account |
 
 ---
 
@@ -142,6 +143,7 @@ curl -L https://github.com/tawanorg/claude-sync/releases/latest/download/claude-
 | Command | Description |
 |---------|-------------|
 | `claude-sync init` | Interactive setup (provider selection + encryption) |
+| `claude-sync login` | Sign in to Google Drive again |
 | `claude-sync push` | Upload local changes to cloud storage |
 | `claude-sync pull` | Download remote changes from cloud storage |
 | `claude-sync status` | Show pending local changes |
@@ -203,6 +205,21 @@ claude-sync reset --local    # Also clear local sync state
 - Credentials file (or use Application Default Credentials)
 - Bucket name
 
+### Google Drive
+
+`claude-sync init` opens Google's sign-in page in your browser and creates a `claude-sync` folder in your Drive. Google first needs you to create your own sign-in ID (free, and you do it once):
+
+1. Open Google's [personal app setup](https://console.cloud.google.com/auth/overview/personal), using the account whose Drive you want to use
+2. Under **Application type**, choose **Desktop app**
+3. Tick the box to agree to the terms, then click **Continue**. Google creates the project for you
+4. Copy the **Client ID** and **Client secret** into `claude-sync init`
+
+If the Google Drive API isn't turned on for your project yet, init gives you a link to enable it.
+
+**You'll need** (the same ones on every device):
+- Client ID
+- Client secret
+
 ---
 
 ## Cost
@@ -214,6 +231,7 @@ Claude sessions typically use < 50MB. Syncing is effectively **free** on any pro
 | **Cloudflare R2** | 10GB storage, 1M writes, 10M reads/month |
 | **AWS S3** | 5GB for 12 months (then ~$0.023/GB) |
 | **Google Cloud Storage** | 5GB, 5K writes, 50K reads/month |
+| **Google Drive** | 15GB, shared with Gmail and Photos |
 
 ---
 
@@ -224,7 +242,7 @@ Claude sessions typically use < 50MB. Syncing is effectively **free** on any pro
 | Language | Go 1.21+ | Cross-platform CLI |
 | Encryption | [age](https://github.com/FiloSottile/age) | Modern file encryption (X25519 + ChaCha20-Poly1305) |
 | KDF | Argon2id | Memory-hard passphrase derivation |
-| Storage | R2 / S3 / GCS | S3-compatible object storage |
+| Storage | R2 / S3 / GCS / Google Drive | Cloud storage |
 | CLI Framework | [Cobra](https://github.com/spf13/cobra) | Command parsing |
 | Interactive UI | [Survey](https://github.com/AlecAivazis/survey) | Interactive prompts |
 | Config | YAML | Human-readable configuration |

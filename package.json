@@ -21,6 +21,7 @@
     "gcs",
     "webdav",
     "nextcloud",
+    "google-drive",
     "encryption"
   ],
   "author": "tawanorg",
