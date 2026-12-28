@@ -4,7 +4,7 @@
 
 <br>
 
-*Encrypted with [age](https://github.com/FiloSottile/age) • R2 / S3 / GCS / WebDAV supported*
+*Encrypted with [age](https://github.com/FiloSottile/age) • R2 / S3 / GCS / WebDAV / Google Drive supported*
 
 [![Release](https://img.shields.io/github/v/release/tawanorg/claude-sync)](https://github.com/tawanorg/claude-sync/releases)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -20,7 +20,7 @@
 ## Features
 
 - **Cross-device sync**: Continue Claude Code conversations on any laptop
-- **Multi-provider storage**: Cloudflare R2, AWS S3, Google Cloud Storage, S3-compatible (Backblaze B2, MinIO, Wasabi), or WebDAV (Nextcloud, ownCloud)
+- **Multi-provider storage**: Cloudflare R2, AWS S3, Google Cloud Storage, S3-compatible (Backblaze B2, MinIO, Wasabi), WebDAV (Nextcloud, ownCloud), or Google Drive
 - **End-to-end encryption**: All files encrypted with age before upload
 - **Passphrase-based keys**: Same passphrase = same key on any device (no file copying)
 - **Selective sync**: Choose `--scope sessions` to sync only conversation data (skip plugins/node_modules)
@@ -57,7 +57,7 @@ npm install -g @tawandotorg/claude-sync
 
 # Set up with SAME storage credentials
 claude-sync init
-# Select same provider (R2/S3/GCS/WebDAV)
+# Select same provider (R2/S3/GCS/WebDAV/Google Drive)
 # Enter same bucket name and credentials
 # Choose "Passphrase" for encryption
 # Enter the SAME passphrase as first device
@@ -83,6 +83,7 @@ claude-sync pull
 | **Google Cloud Storage** | 5GB | GCP users |
 | **S3-compatible** | varies | Backblaze B2, MinIO, Wasabi, DigitalOcean Spaces, self-hosted |
 | **WebDAV** | Self-hosted (unlimited) | Nextcloud/ownCloud users |
+| **Google Drive** | 15GB (shared with Gmail and Photos) | Anyone with a Google account |
 
 ### Step 2: Create a Bucket
 
@@ -154,6 +155,39 @@ You'll need: WebDAV URL, Username, App password
 The wizard will create a `claude-sync` subdirectory automatically.
 </details>
 
+<details>
+<summary><b>Google Drive</b></summary>
+
+No bucket to create. `claude-sync init` opens Google's sign-in page in your browser, then keeps its files in a `claude-sync` folder in your Drive. It can only access files it created, not the rest of your Drive.
+
+Google first needs you to create your own sign-in ID. It's free, you do it once, and Google creates the project for you:
+
+1. Open Google's [personal app setup](https://console.cloud.google.com/auth/overview/personal), using the account whose Drive you want to use
+2. Under **Application type**, choose **Desktop app**
+3. Tick the box to agree to the terms, then click **Continue**
+4. Copy the **Client ID** and **Client secret** into `claude-sync init`
+
+Save both. Google shows the secret only once, and every device needs the same ones, because Google only shows synced files to the client that created them.
+
+After you sign in, init checks that the Google Drive API is turned on for your project. If it isn't, init gives you a link: open it, click **Enable**, and press Enter.
+
+<details>
+<summary>Already set up an app with the "External" option?</summary>
+
+That works once it's published. Open its [Audience](https://console.cloud.google.com/auth/audience) page and click **Publish app**. Until you do, Google either blocks the sign-in ("Access blocked") or ends it every 7 days. If the button is greyed out, Google wants a homepage and privacy policy first; using the personal setup above is easier. Then create a **Desktop app** client on the [Clients](https://console.cloud.google.com/auth/clients) page.
+</details>
+
+No browser on the machine (e.g. over SSH)? Sign in from another one:
+
+```bash
+claude-sync init --provider gdrive --no-browser
+```
+
+If access later expires or is revoked, run `claude-sync login`. It renews the sign-in and keeps your other settings.
+</details>
+
+> **Switching from another provider?** Run `claude-sync reset --local` before `claude-sync init`. Otherwise files already synced to the old provider count as uploaded, and `push` skips them. This also deletes the local config and encryption key, so back up `~/.claude-sync/` first if you use a random key or custom settings.
+
 ### Step 3: Run Init
 
 ```bash
@@ -162,7 +196,7 @@ claude-sync init
 
 The interactive wizard will guide you through:
 
-1. **Select storage provider** (R2, S3, GCS, or WebDAV)
+1. **Select storage provider** (R2, S3, GCS, WebDAV, or Google Drive)
 2. **Enter credentials** (provider-specific)
 3. **Choose encryption method**:
    - **Passphrase** (recommended) - same passphrase on all devices = same key
@@ -244,6 +278,7 @@ Synced verbatim, those would be **different projects** and `claude --resume` on 
 
 ```bash
 claude-sync init        # Set up configuration (interactive wizard)
+claude-sync login       # Sign in to Google Drive again (access expired or revoked)
 claude-sync push        # Upload local changes to cloud storage
 claude-sync pull        # Download remote changes from cloud storage
 claude-sync status      # Show pending local changes
@@ -424,6 +459,7 @@ Claude sessions typically use < 50MB. Syncing is effectively **free** on any pro
 | **AWS S3** | 5GB for 12 months (then ~$0.023/GB) |
 | **Google Cloud Storage** | 5GB, 5K writes, 50K reads/month |
 | **WebDAV** | Self-hosted — no limits, no cost beyond your own server |
+| **Google Drive** | 15GB, shared with Gmail and Photos |
 
 ## Installation Options
 

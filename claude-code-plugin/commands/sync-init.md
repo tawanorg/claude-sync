@@ -51,6 +51,13 @@ Ask which cloud storage provider they want to use:
 - **Cloudflare R2** (Recommended) - 10GB free, best for personal use
 - **AWS S3** - For AWS users
 - **Google Cloud Storage** - For GCP users
+- **Google Drive** - For anyone with a Google account
+
+If they choose Google Drive, stop here. It needs a browser sign-in and interactive prompts, so ask them to run this in their own terminal instead (add `--no-browser` if the machine has no browser):
+
+```bash
+claude-sync init --provider gdrive
+```
 
 ### Step 2: Provider-Specific Credentials
 

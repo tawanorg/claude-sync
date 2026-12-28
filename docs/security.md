@@ -169,6 +169,7 @@ All providers use TLS for transport:
 | **R2** | HTTPS | `{account}.r2.cloudflarestorage.com` |
 | **S3** | HTTPS | `s3.{region}.amazonaws.com` |
 | **GCS** | HTTPS | `storage.googleapis.com` |
+| **Google Drive** | HTTPS | `www.googleapis.com` |
 
 ### Authentication
 
@@ -177,6 +178,7 @@ All providers use TLS for transport:
 | **R2** | Access Key + Secret | `config.yaml` (plaintext) |
 | **S3** | Access Key + Secret | `config.yaml` (plaintext) |
 | **GCS** | Service Account JSON or ADC | JSON file or system credentials |
+| **Google Drive** | OAuth sign-in (PKCE) | Refresh token in `config.yaml` (plaintext) |
 
 ### Provider-Specific Notes
 
@@ -203,6 +205,11 @@ All providers use TLS for transport:
 - Prefer Application Default Credentials for local dev
 - Use Workload Identity for GKE deployments
 - Enable Object Versioning for recovery (optional)
+
+**Google Drive:**
+- Requests only the `drive.file` scope: claude-sync can access files it created, not the rest of your Drive
+- File names in the sync folder are not encrypted, only their contents
+- If a device is lost, revoke access at [myaccount.google.com/connections](https://myaccount.google.com/connections), then run `claude-sync login` on your other devices
 
 ---
 

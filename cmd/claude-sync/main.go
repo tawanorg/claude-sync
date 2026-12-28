@@ -25,10 +25,11 @@ import (
 	"github.com/tawanorg/claude-sync/internal/crypto"
 	"github.com/tawanorg/claude-sync/internal/paths"
 	"github.com/tawanorg/claude-sync/internal/storage"
+	"github.com/tawanorg/claude-sync/internal/storage/gdrive"
 	"github.com/tawanorg/claude-sync/internal/sync"
 	"github.com/tawanorg/claude-sync/internal/util"
 
-	// Register storage adapters
+	// Register storage adapters (gdrive is registered by its named import above)
 	_ "github.com/tawanorg/claude-sync/internal/storage/gcs"
 	_ "github.com/tawanorg/claude-sync/internal/storage/r2"
 	_ "github.com/tawanorg/claude-sync/internal/storage/s3"
@@ -38,6 +39,11 @@ import (
 var (
 	version = "dev" // Set via ldflags at build time: -ldflags "-X main.version=x.x.x"
 	quiet   bool
+
+	// Optional OAuth client for Google Drive sign-in, also set via ldflags. When
+	// empty, init asks users for a client from their own Google Cloud project.
+	gdriveClientID     string
+	gdriveClientSecret string
 )
 
 // ANSI color codes
@@ -62,6 +68,7 @@ func main() {
 
 	rootCmd.AddCommand(
 		initCmd(),
+		loginCmd(),
 		pushCmd(),
 		pullCmd(),
 		statusCmd(),
@@ -139,6 +146,9 @@ func initCmd() *cobra.Command {
 	// WebDAV flags
 	var webdavURL, webdavUsername, webdavPassword, webdavPathPrefix string
 
+	// Google Drive flags
+	var gdriveOpts gdriveOptions
+
 	cmd := &cobra.Command{
 		Use:   "init",
 		Short: "Initialize claude-sync configuration",
@@ -150,6 +160,7 @@ Supported providers:
   - gcs:           Google Cloud Storage
   - s3-compatible: Any S3-compatible provider via custom endpoint (Backblaze B2, MinIO, Wasabi, ...)
   - webdav:        WebDAV (Nextcloud, ownCloud, etc. - self-hosted)
+  - gdrive:        Google Drive (personal account)
 
 Examples:
   claude-sync init                # Full setup wizard
@@ -169,14 +180,14 @@ Examples:
 			}
 
 			// Normal flow: full setup
-			return initFullSetup(ctx, keyPath, provider, bucket, accountID, accessKey, secretKey, s3Region, s3Endpoint, s3UsePathStyle, gcsProjectID, gcsCredentialsFile, webdavURL, webdavUsername, webdavPassword, webdavPathPrefix, scope, usePassphrase, force)
+			return initFullSetup(ctx, keyPath, provider, bucket, accountID, accessKey, secretKey, s3Region, s3Endpoint, s3UsePathStyle, gcsProjectID, gcsCredentialsFile, webdavURL, webdavUsername, webdavPassword, webdavPathPrefix, gdriveOpts, scope, usePassphrase, force)
 		},
 	}
 
 	// Provider selection
-	cmd.Flags().StringVar(&provider, "provider", "", "Storage provider: r2, s3, gcs, s3-compatible, or webdav")
+	cmd.Flags().StringVar(&provider, "provider", "", "Storage provider: r2, s3, gcs, s3-compatible, webdav, or gdrive")
 	cmd.Flags().StringVar(&scope, "scope", "", "Sync scope: 'full' (default, everything) or 'sessions' (conversation history only)")
-	cmd.Flags().StringVar(&bucket, "bucket", "", "Bucket name")
+	cmd.Flags().StringVar(&bucket, "bucket", "", "Bucket name (folder name for Google Drive)")
 	cmd.Flags().BoolVar(&usePassphrase, "passphrase", false, "Derive encryption key from passphrase")
 	cmd.Flags().BoolVarP(&force, "force", "f", false, "Overwrite existing config/key without prompting")
 
@@ -201,6 +212,11 @@ Examples:
 	cmd.Flags().StringVar(&webdavUsername, "webdav-username", "", "WebDAV username")
 	cmd.Flags().StringVar(&webdavPassword, "webdav-password", "", "WebDAV app password")
 	cmd.Flags().StringVar(&webdavPathPrefix, "webdav-path-prefix", "claude-sync", "WebDAV path prefix (subdirectory)")
+
+	// Google Drive flags
+	cmd.Flags().StringVar(&gdriveOpts.clientID, "client-id", "", "OAuth client ID (Google Drive)")
+	cmd.Flags().StringVar(&gdriveOpts.clientSecret, "client-secret", "", "OAuth client secret (Google Drive)")
+	cmd.Flags().BoolVar(&gdriveOpts.noBrowser, "no-browser", false, "Sign in to Google Drive from a browser on another machine (e.g. over SSH)")
 
 	return cmd
 }
@@ -275,7 +291,7 @@ func resolveScope(scope string) (string, error) {
 }
 
 // initFullSetup handles the full init wizard
-func initFullSetup(ctx context.Context, keyPath, provider, bucket, accountID, accessKey, secretKey, s3Region, s3Endpoint string, s3UsePathStyle bool, gcsProjectID, gcsCredentialsFile, webdavURL, webdavUsername, webdavPassword, webdavPathPrefix, scope string, usePassphrase, force bool) error {
+func initFullSetup(ctx context.Context, keyPath, provider, bucket, accountID, accessKey, secretKey, s3Region, s3Endpoint string, s3UsePathStyle bool, gcsProjectID, gcsCredentialsFile, webdavURL, webdavUsername, webdavPassword, webdavPathPrefix string, gdriveOpts gdriveOptions, scope string, usePassphrase, force bool) error {
 	if config.Exists() && !force {
 		var overwrite bool
 		prompt := &survey.Confirm{
@@ -302,6 +318,7 @@ func initFullSetup(ctx context.Context, keyPath, provider, bucket, accountID, ac
 				"Google Cloud Storage",
 				"S3-compatible (custom endpoint) — Backblaze B2, MinIO, Wasabi, ...",
 				"WebDAV (Nextcloud, ownCloud, etc. - self-hosted)",
+				"Google Drive (free tier: 15GB shared with your account)",
 			},
 		}
 		var choice int
@@ -319,6 +336,8 @@ func initFullSetup(ctx context.Context, keyPath, provider, bucket, accountID, ac
 			provider = "s3-compatible"
 		case 4:
 			provider = "webdav"
+		case 5:
+			provider = "gdrive"
 		}
 	}
 
@@ -337,6 +356,8 @@ func initFullSetup(ctx context.Context, keyPath, provider, bucket, accountID, ac
 		storageCfg, err = runS3CompatibleWizard(s3Endpoint, accessKey, secretKey, s3Region, bucket, s3UsePathStyle)
 	case "webdav":
 		storageCfg, err = runWebDAVWizard(webdavURL, webdavUsername, webdavPassword, webdavPathPrefix)
+	case "gdrive":
+		storageCfg, err = runGDriveWizard(ctx, gdriveOpts, bucket)
 	default:
 		return fmt.Errorf("unsupported provider: %s", provider)
 	}
@@ -436,9 +457,12 @@ skipKeyGen:
 		}
 		return fmt.Errorf("bucket '%s' does not exist. Please create it first in your storage provider's console.\n  For R2: https://dash.cloudflare.com/ → R2 → Create bucket\n  For S3: https://console.aws.amazon.com/s3/ → Create bucket (use 'automatic' location)\n  For GCS: https://console.cloud.google.com/storage/ → Create bucket", storageCfg.Bucket)
 	}
-	if storageCfg.Provider == storage.ProviderWebDAV {
+	switch storageCfg.Provider {
+	case storage.ProviderWebDAV:
 		printSuccess("Connected to WebDAV ('" + storageCfg.PathPrefix + "')")
-	} else {
+	case storage.ProviderGDrive:
+		printSuccess("Connected to Google Drive folder '" + storageCfg.Bucket + "'")
+	default:
 		printSuccess("Connected to '" + storageCfg.Bucket + "'")
 	}
 
@@ -1008,6 +1032,228 @@ func runWebDAVWizard(webdavURL, username, password, pathPrefix string) (*storage
 	}
 
 	return cfg, nil
+}
+
+// gdriveOptions holds the Google Drive flags of the init command.
+type gdriveOptions struct {
+	clientID     string
+	clientSecret string
+	noBrowser    bool
+}
+
+func runGDriveWizard(ctx context.Context, opts gdriveOptions, folder string) (*storage.StorageConfig, error) {
+	fmt.Printf("  %sGoogle Drive Setup%s\n\n", colorBold, colorReset)
+
+	// An explicitly provided OAuth client wins over the one built into the binary.
+	if opts.clientID == "" && gdriveClientID != "" {
+		opts.clientID, opts.clientSecret = gdriveClientID, gdriveClientSecret
+	}
+	if folder == "" {
+		folder = "claude-sync"
+	}
+
+	answers := struct {
+		ClientID     string
+		ClientSecret string
+		Folder       string
+	}{
+		ClientID:     opts.clientID,
+		ClientSecret: opts.clientSecret,
+	}
+
+	var questions []*survey.Question
+	if opts.clientID == "" || opts.clientSecret == "" {
+		printInfo("Google needs you to create your own sign-in ID first. It's free, and you do it once.")
+		fmt.Println()
+		fmt.Printf("  %s1.%s Open this page, using the Google account whose Drive you want to use:\n", colorCyan, colorReset)
+		fmt.Printf("     https://console.cloud.google.com/auth/overview/personal\n")
+		fmt.Printf("  %s2.%s Under 'Application type', choose 'Desktop app'\n", colorCyan, colorReset)
+		fmt.Printf("  %s3.%s Tick the box to agree to the terms, then click 'Continue'\n", colorCyan, colorReset)
+		fmt.Printf("     %sGoogle creates the project for you%s\n", colorDim, colorReset)
+		fmt.Printf("  %s4.%s Copy the Client ID and Client secret into the prompts below\n", colorCyan, colorReset)
+		fmt.Printf("     %sSave both: Google shows the secret only once, and your other devices need the same ones%s\n", colorDim, colorReset)
+		fmt.Println()
+	}
+	if opts.clientID == "" {
+		questions = append(questions, &survey.Question{
+			Name:   "ClientID",
+			Prompt: &survey.Input{Message: "Client ID:"},
+			Validate: func(ans interface{}) error {
+				if id, _ := ans.(string); !strings.HasSuffix(strings.TrimSpace(id), ".apps.googleusercontent.com") {
+					return fmt.Errorf("a client ID ends in .apps.googleusercontent.com")
+				}
+				return nil
+			},
+		})
+	}
+	if opts.clientSecret == "" {
+		questions = append(questions, &survey.Question{
+			Name:     "ClientSecret",
+			Prompt:   &survey.Password{Message: "Client secret:"},
+			Validate: survey.Required,
+		})
+	}
+	questions = append(questions, &survey.Question{
+		Name: "Folder",
+		Prompt: &survey.Input{
+			Message: "Drive folder name (created if missing):",
+			Default: folder,
+		},
+		Validate: survey.Required,
+	})
+
+	if err := survey.Ask(questions, &answers); err != nil {
+		return nil, err
+	}
+	clientID := strings.TrimSpace(answers.ClientID)
+	clientSecret := strings.TrimSpace(answers.ClientSecret)
+
+	fmt.Println()
+	refreshToken, err := gdriveSignIn(ctx, clientID, clientSecret, opts.noBrowser)
+	if err != nil {
+		return nil, err
+	}
+	printSuccess("Signed in to Google Drive")
+
+	cfg := &storage.StorageConfig{
+		Provider:          storage.ProviderGDrive,
+		Bucket:            strings.TrimSpace(answers.Folder),
+		OAuthClientID:     clientID,
+		OAuthClientSecret: clientSecret,
+		OAuthRefreshToken: refreshToken,
+	}
+	if err := waitForDriveAPI(ctx, cfg, opts.noBrowser); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+// waitForDriveAPI checks that the Drive API is enabled in the project that owns
+// the OAuth client and, if not, guides the user through enabling it. Any other
+// problem is left for init's connection test to report.
+func waitForDriveAPI(ctx context.Context, cfg *storage.StorageConfig, noBrowser bool) error {
+	store, err := storage.New(cfg)
+	if err != nil {
+		return err
+	}
+	for first := true; ; first = false {
+		if _, err := store.List(ctx, ""); !gdrive.IsAPIDisabled(err) {
+			return nil
+		}
+		fmt.Println()
+		if first {
+			url := gdrive.EnableAPIURL(cfg.OAuthClientID)
+			printInfo("One more step: turn on the Google Drive API for your project.")
+			printInfo("Open this page and click 'Enable':")
+			fmt.Printf("\n%s\n\n", url)
+			if !noBrowser {
+				openBrowser(url)
+			}
+		} else {
+			printInfo("Google still reports it as off. It can take a few minutes after you enable it.")
+		}
+		var ignored string
+		if err := survey.AskOne(&survey.Input{Message: "Press Enter once it's enabled:"}, &ignored); err != nil {
+			return err
+		}
+	}
+}
+
+// gdriveSignIn runs Google's OAuth sign-in and returns a refresh token. With
+// noBrowser, the user signs in on another machine and pastes the result back.
+func gdriveSignIn(ctx context.Context, clientID, clientSecret string, noBrowser bool) (string, error) {
+	// Google shows this error in the browser and never reports it back here.
+	printBlockedHint := func() {
+		if clientID != gdriveClientID {
+			printInfo("'Access blocked'? Publish your app: https://console.cloud.google.com/auth/audience")
+		}
+	}
+	if !noBrowser {
+		return gdrive.Authorize(ctx, clientID, clientSecret, func(url string) {
+			printInfo("Opening your browser to sign in to Google. If it doesn't open, visit:")
+			fmt.Printf("\n%s\n\n", url)
+			printInfo("Browser on another machine? Press Ctrl+C and rerun with --no-browser")
+			printBlockedHint()
+			openBrowser(url)
+		})
+	}
+	return gdrive.AuthorizeManual(ctx, clientID, clientSecret, func(url string) (string, error) {
+		printInfo("Open this URL in any browser and sign in:")
+		fmt.Printf("\n%s\n\n", url)
+		printInfo("The browser then lands on a 127.0.0.1 page that fails to load. That is expected.")
+		printBlockedHint()
+		var redirect string
+		err := survey.AskOne(&survey.Input{Message: "Paste that page's full URL:"}, &redirect,
+			survey.WithValidator(survey.Required))
+		return redirect, err
+	})
+}
+
+func loginCmd() *cobra.Command {
+	var noBrowser bool
+
+	cmd := &cobra.Command{
+		Use:   "login",
+		Short: "Sign in to Google Drive again",
+		Long: `Renew this device's Google Drive access after it expires or is revoked.
+
+Only the sign-in is replaced. The encryption key, sync state, and all other
+settings are kept.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := context.Background()
+			cfg, err := config.Load()
+			if err != nil {
+				return err
+			}
+			storageCfg := cfg.GetStorageConfig()
+			if storageCfg.Provider != storage.ProviderGDrive {
+				return fmt.Errorf("login only applies to Google Drive; this device syncs with %s", storageCfg.Provider)
+			}
+
+			storageCfg.OAuthRefreshToken, err = gdriveSignIn(ctx, storageCfg.OAuthClientID, storageCfg.OAuthClientSecret, noBrowser)
+			if err != nil {
+				return err
+			}
+
+			// Check the folder is visible before replacing the saved sign-in, in
+			// case the user picked a different Google account.
+			store, err := storage.New(storageCfg)
+			if err != nil {
+				return err
+			}
+			if _, err := store.List(ctx, ""); err != nil {
+				return fmt.Errorf("signed in, but the sync folder is not accessible (is this the same Google account?): %w", err)
+			}
+
+			cfg.Storage = storageCfg
+			if err := config.Save(cfg); err != nil {
+				return err
+			}
+			printSuccess("Signed in to Google Drive")
+			return nil
+		},
+	}
+
+	cmd.Flags().BoolVar(&noBrowser, "no-browser", false, "Sign in from a browser on another machine (e.g. over SSH)")
+	return cmd
+}
+
+// openBrowser tries to open url in the default browser. Failure is ignored
+// because the URL is also printed for the user.
+func openBrowser(url string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", url)
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	default:
+		cmd = exec.Command("xdg-open", url)
+	}
+	if err := cmd.Start(); err == nil {
+		go func() { _ = cmd.Wait() }()
+	}
 }
 
 func pushCmd() *cobra.Command {

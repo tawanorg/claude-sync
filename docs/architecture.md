@@ -46,6 +46,7 @@ Claude Sync follows a **layered architecture** with a pluggable storage abstract
 │                     │    │  │ r2/r2.go        │   │
 │                     │    │  │ s3/s3.go        │   │
 │                     │    │  │ gcs/gcs.go      │   │
+│                     │    │  │ gdrive/gdrive.go│   │
 │                     │    │  └─────────────────┘   │
 └──────────┬──────────┘    └───────────┬───────────┘
            │                           │
@@ -85,14 +86,17 @@ type Storage interface {
 | **R2** | `internal/storage/r2/r2.go` | AWS SDK v2 (S3-compatible) |
 | **S3** | `internal/storage/s3/s3.go` | AWS SDK v2 |
 | **GCS** | `internal/storage/gcs/gcs.go` | Google Cloud Storage SDK |
+| **Google Drive** | `internal/storage/gdrive/gdrive.go` | Google Drive API v3 |
+
+Google Drive has no keys or buckets, so its adapter stores every object in one folder, named by its full key, and looks up file IDs through an in-memory index. Drive allows duplicate names; if two devices create the same key at once, the newest copy wins and the next upload removes the others. The OAuth sign-in lives in `internal/storage/gdrive/auth.go`.
 
 ### Unified Configuration
 
 ```go
 // internal/storage/config.go
 type StorageConfig struct {
-    Provider Provider  // r2, s3, or gcs
-    Bucket   string
+    Provider Provider  // r2, s3, gcs, or gdrive
+    Bucket   string    // folder name for Google Drive
 
     // R2/S3 common
     AccessKeyID     string
@@ -108,6 +112,11 @@ type StorageConfig struct {
     CredentialsFile       string
     CredentialsJSON       string
     UseDefaultCredentials bool
+
+    // Google Drive-specific
+    OAuthClientID     string
+    OAuthClientSecret string
+    OAuthRefreshToken string
 }
 ```
 
@@ -122,6 +131,8 @@ func New(cfg *StorageConfig) (Storage, error) {
         return NewS3(cfg)
     case ProviderGCS:
         return NewGCS(cfg)
+    case ProviderGDrive:
+        return NewGDrive(cfg)
     default:
         return nil, fmt.Errorf("unsupported provider: %s", cfg.Provider)
     }
@@ -160,7 +171,7 @@ The CLI entry point using [Cobra](https://github.com/spf13/cobra) and [Survey](h
 
 **Key Components:**
 - Command definitions (init, push, pull, etc.)
-- Interactive provider wizards (`runR2Wizard`, `runS3Wizard`, `runGCSWizard`)
+- Interactive provider wizards (`runR2Wizard`, `runS3Wizard`, `runGCSWizard`, `runGDriveWizard`)
 - Progress reporting with ANSI colors
 - Self-update logic via GitHub API
 
@@ -357,7 +368,7 @@ Cloud Storage (via Storage interface)
 
 ```yaml
 storage:
-  provider: r2           # or s3, gcs
+  provider: r2           # or s3, gcs, gdrive
   bucket: claude-sync
   account_id: abc123     # R2 only
   access_key_id: AKIA...
@@ -431,6 +442,8 @@ encryption_key_path: ~/.claude-sync/age-key.txt
 | `golang.org/x/crypto/argon2` | v0.45.0+ | Key derivation |
 | `aws/aws-sdk-go-v2` | v1.41.1+ | R2/S3 storage |
 | `cloud.google.com/go/storage` | v1.50.0+ | GCS storage |
+| `google.golang.org/api/drive/v3` | v0.256.0+ | Google Drive storage |
+| `golang.org/x/oauth2` | v0.33.0+ | Google Drive sign-in |
 | `spf13/cobra` | v1.10.2 | CLI framework |
 | `AlecAivazis/survey/v2` | v2.3.7 | Interactive prompts |
 | `gopkg.in/yaml.v3` | v3.0.1 | Config parsing |

@@ -21,6 +21,7 @@ When you run `claude-sync init`, an interactive wizard guides you through setup:
 │  > Cloudflare R2 (recommended - free tier: 10GB)        │
 │    Amazon S3                                            │
 │    Google Cloud Storage                                 │
+│    Google Drive                                         │
 └─────────────────────────────────────────────────────────┘
 ```
 
@@ -205,6 +206,7 @@ For each file to upload:
 │  - R2: S3 PutObject to Cloudflare   │
 │  - S3: S3 PutObject to AWS          │
 │  - GCS: Objects.Insert              │
+│  - Drive: Files.Create / Update     │
 └─────────────────────────────────────┘
 ```
 

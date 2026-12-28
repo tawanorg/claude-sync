@@ -14,6 +14,7 @@ const (
 	ProviderS3     Provider = "s3"
 	ProviderGCS    Provider = "gcs"
 	ProviderWebDAV Provider = "webdav"
+	ProviderGDrive Provider = "gdrive"
 )
 
 // MaxDownloadSize is the maximum allowed size for a single downloaded object (100MB).
@@ -67,6 +68,8 @@ func New(cfg *StorageConfig) (Storage, error) {
 		return NewGCS(cfg)
 	case ProviderWebDAV:
 		return NewWebDAV(cfg)
+	case ProviderGDrive:
+		return NewGDrive(cfg)
 	default:
 		return nil, fmt.Errorf("unsupported storage provider: %s", cfg.Provider)
 	}
@@ -83,3 +86,6 @@ var NewGCS func(cfg *StorageConfig) (Storage, error)
 
 // NewWebDAV creates a new WebDAV storage adapter (implemented in webdav/webdav.go)
 var NewWebDAV func(cfg *StorageConfig) (Storage, error)
+
+// NewGDrive creates a new Google Drive storage adapter (implemented in gdrive/gdrive.go)
+var NewGDrive func(cfg *StorageConfig) (Storage, error)

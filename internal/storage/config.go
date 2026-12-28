@@ -82,6 +82,11 @@ type StorageConfig struct {
 	WebDAVUsername string `yaml:"webdav_username,omitempty"`
 	WebDAVPassword string `yaml:"webdav_password,omitempty"`
 	PathPrefix     string `yaml:"path_prefix,omitempty"`
+
+	// Google Drive-specific (Bucket holds the folder name)
+	OAuthClientID     string `yaml:"oauth_client_id,omitempty"`
+	OAuthClientSecret string `yaml:"oauth_client_secret,omitempty"`
+	OAuthRefreshToken string `yaml:"oauth_refresh_token,omitempty"`
 }
 
 // Validate checks if the configuration is valid for the selected provider
@@ -99,6 +104,8 @@ func (c *StorageConfig) Validate() error {
 		return c.validateGCS()
 	case ProviderWebDAV:
 		return c.validateWebDAV()
+	case ProviderGDrive:
+		return c.validateGDrive()
 	case "":
 		return fmt.Errorf("provider is required")
 	default:
@@ -150,6 +157,19 @@ func (c *StorageConfig) validateWebDAV() error {
 	}
 	if c.WebDAVPassword == "" {
 		return fmt.Errorf("webdav_password is required for WebDAV")
+	}
+	return nil
+}
+
+func (c *StorageConfig) validateGDrive() error {
+	if c.OAuthClientID == "" {
+		return fmt.Errorf("oauth_client_id is required for Google Drive")
+	}
+	if c.OAuthClientSecret == "" {
+		return fmt.Errorf("oauth_client_secret is required for Google Drive")
+	}
+	if c.OAuthRefreshToken == "" {
+		return fmt.Errorf("oauth_refresh_token is required for Google Drive (run 'claude-sync init' to sign in)")
 	}
 	return nil
 }
