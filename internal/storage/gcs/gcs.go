@@ -94,9 +94,11 @@ func (c *Client) Download(ctx context.Context, key string) ([]byte, error) {
 	return data, nil
 }
 
-// Delete removes the object with the given key
+// Delete removes the object with the given key.
+// A missing object counts as success, matching the other storage adapters.
 func (c *Client) Delete(ctx context.Context, key string) error {
-	if err := c.client.Bucket(c.bucket).Object(key).Delete(ctx); err != nil {
+	err := c.client.Bucket(c.bucket).Object(key).Delete(ctx)
+	if err != nil && !errors.Is(err, storage.ErrObjectNotExist) {
 		return fmt.Errorf("failed to delete %s: %w", key, err)
 	}
 	return nil
@@ -116,10 +118,7 @@ func (c *Client) DeleteBatch(ctx context.Context, keys []string) error {
 	for _, key := range keys {
 		key := key
 		g.Go(func() error {
-			if err := c.client.Bucket(c.bucket).Object(key).Delete(ctx); err != nil {
-				return fmt.Errorf("failed to delete %s: %w", key, err)
-			}
-			return nil
+			return c.Delete(ctx, key)
 		})
 	}
 
